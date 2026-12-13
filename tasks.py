@@ -1467,6 +1467,7 @@ ARENA_SETTLE_ROI = (1650, 640, 600, 150)    # 竞技页「竞技场」卡片上�
 # 一直认不出，只是靠先死等 42 秒碰巧够用。
 ARENA_RESULT_ROI = (800, 1360, 900, 150)   # 结算页底部「获得积分 +n」
 ARENA_BANNER_ROI = (700, 60, 1200, 260)    # 结算页顶部「Battle Win / Lose」
+ARENA_START_ROI = (2050, 1330, 500, 140)   # 竞技场组队页右下黄按钮「战斗开始」
 ARENA_FIGHT_LIMIT_S = 150                  # 一场竞技场最多等多久出结算页
 ARENA_LEFT_ROI = (700, 1420, 900, 120)      # 竞技场列表页底部「今日可挑战次数 5/5」
 
@@ -1592,10 +1593,16 @@ def _arena_fights(e: Engine) -> None:
             e.tap(2353, 1422, "战斗开始")
             # 用户 2026-12-01：以前死等 42 秒再看，太久；改成开打后每秒看一次结算页，一出来就点
             fight_t0 = time.monotonic()
+            recheck = [6, 12, 18]           # 开打后这几秒各看一次按钮还在不在，别每秒多认一次字
             while time.monotonic() - fight_t0 < ARENA_FIGHT_LIMIT_S:
                 e.sleep(1)
                 if has_text(e, ARENA_RESULT_ROI, "获得积分"):
                     break
+                # 樱境 2026-12-13 08:23：「战斗开始」那一下游戏没认，停在组队页干等 150 秒；按钮还在就再点（同试炼）
+                if recheck and time.monotonic() - fight_t0 > recheck[0]:
+                    recheck.pop(0)
+                    if has_text(e, ARENA_START_ROI, "战斗开始"):
+                        e.tap(2353, 1422, "战斗开始（再点）")
             else:
                 raise StepFailed(f"竞技场战斗 {ARENA_FIGHT_LIMIT_S} 秒还没看到结算页")
             e.log(f"战斗 {time.monotonic() - fight_t0:.0f} 秒出结算")
@@ -2849,10 +2856,14 @@ def _glory_fight(e: Engine) -> None:
     """打一场：挑战 → 组队页按到「开始配对」→ 等段位画面 → 结算 → 返回。"""
     for _ in range(3):                  # 刚关完宝箱奖励窗，「挑战」有时点了没反应（2026-12-04 08:30 实测），还在本页就再点
         e.tap(*GLORY_FIGHT, "挑战")
-        if _wait_texts(e, TEAM_TITLE_ROI, ["组队"], timeout=10):
+        if _wait_texts(e, TEAM_TITLE_ROI, ["组队"], timeout=20):
             break
         close_congrats(e)
         if _glory_left(e) is None:
+            # 樱境 2026-12-13 08:27 / 08:51：组队页加载慢，等过了才出来；这时已离开荣耀之巅页，以前直接记「没进组队页」，
+            # 故障截图里却正停在组队页。离开了本页就再等一会儿组队页。
+            if _wait_texts(e, TEAM_TITLE_ROI, ["组队"], timeout=15):
+                break
             raise StepFailed("没进组队页")
     else:
         raise StepFailed("没进组队页")
