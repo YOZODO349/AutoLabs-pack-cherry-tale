@@ -3062,10 +3062,21 @@ SHOT_ITEMS_HOME = [
     {"id": "stamina", "name": "体力", "icon": (1540, 98, 50, 52), "num": (1645, 95, 145, 55)},
     {"id": "contract", "name": "契约", "icon": (975, 1310, 60, 80), "num": (1028, 1338, 185, 45)},
 ]
+def _arrive_token_label(e: Engine) -> str:
+    """樱境（用户 2026-12-14）：道具及代币变化里降临那一行写明是哪种代币。遗迹活动写「代币-遗迹-土」
+    （物理 / 魔法掉的是同一种碑），别的活动写「代币-<活动名>」；清单是空的返回空（照旧叫「降临活动代币」）。"""
+    ev = (arrive_items(e) or [{}])[0].get("ev") or {}
+    name = ev.get("name") or ""
+    if ev.get("kind") == "ruins":
+        return f"代币-遗迹-{name.split('之遗迹')[0]}"
+    return f"代币-{name}" if name else ""
+
+
 SHOT_ITEMS_ARRIVE = [
-    # 代币跟着清单第一条活动换：图标用 flow.yaml 里那个活动 token.icon 指的那张（art/icons/…），不另剪
+    # 代币跟着清单第一条活动换：图标用 flow.yaml 里那个活动 token.icon 指的那张（art/icons/…），不另剪；名字同理（label）
     {"id": "token", "name": "降临活动代币", "icon": (1705, 95, 60, 55), "num": (1770, 95, 185, 55),
-     "art": lambda e: (((arrive_items(e) or [{}])[0].get("ev") or {}).get("token") or {}).get("icon")},
+     "art": lambda e: (((arrive_items(e) or [{}])[0].get("ev") or {}).get("token") or {}).get("icon"),
+     "label": _arrive_token_label},
 ]
 SHOT_ITEMS_ARENA = [
     {"id": "coin", "name": "竞技币", "icon": (1540, 93, 56, 58), "num": (1630, 98, 160, 55)},
