@@ -1,0 +1,391 @@
+# 只适用于樱境物语（规则：recon/游戏知识-樱境物语.md）。欲神的规则见 packs/horny_arcana，别套用。
+# 樱境物语的每日流程：这里只写「有哪些段、每段有哪些步」，界面按它来显示。
+# 每一段具体怎么点，写在同目录的 tasks.py 里；tasks.py 里没有的段会显示为「未实现」。
+game: 樱境物语
+title: Cherry Tale  # 程序里显示的名字（用户 2026-12-13 改回官方英文原名，不再用代号）；上面的 game 是各轮 result.json 里认这个游戏用的，别改
+package: com.neversoft.rpg.erolabs
+day_reset_hour: 5          # 这游戏每天 05:00 (GMT+8) 换日
+
+cart:                      # 卡带外观（面板卡带仓用）
+  serial: GP-SKR
+  en: SAKURA EDEN
+  color: "#c8707f"
+  icon: game.svg           # 切换器里代号前的图标（art/ 下，自己画的，不用游戏美术）
+
+# 面板里「体力」「钻石」两个词后面跟的图标（放 art/icons/）：tools/draw_icons.py 照游戏图标画的相似示意图，不用游戏截图（用户 2026-12-10）
+icons:
+  体力: icons/stamina.png
+  钻石: icons/diamond.png
+
+# 面板「配置」栏（用户 2026-12-04）：玩家点大类展开，勾要做的小项；程序按下面 schedule 把勾上的排进各次登录，到点自己跑。
+# do：这一项是哪些段 / 步（「段」＝整段，「段.步」＝段里那一步）；没写到的步（进页面、回主页）跟着段走。
+# 一段里写到的小项全关了，这段就不跑；只关了几项，这段照跑、那几步跳过（tasks.py 里用 e.wants("步") 守着）。
+# opts：这一项展开后显示的选项（下面 options 的 id）。勾选存在 config/items_<pack>.json（只存关掉的），默认全做。
+categories:
+  - id: welfare
+    name: 福利
+    items:
+      - {id: gifts, name: 特惠礼包每日免费, do: [gifts.resource, gifts.diamond]}
+      - {id: monthly, name: 月卡每日赠礼, do: [gifts.subscription], hint: 充值买了月卡才有，没买就别勾}
+      # 周年庆「免费礼包」（等级 / VIP，每个限购 1/1）是一次性的，不进每日，留给玩家自己领（用户 2026-12-10）
+      - {id: banquet, name: 宴席, do: [banquet], opts: [banquet_friends]}
+      - {id: friends_give, name: 好友一键赠送, do: [friends.give]}
+      - {id: friends_claim, name: 领好友送的体力, do: [friends.claim]}
+      - {id: mail, name: 邮件一键领取, do: [mail]}
+  - id: summon
+    name: 召唤
+    items:
+      - {id: ticket, name: 讨伐单抽券, do: [summon.ticket], hint: 讨伐扫荡一次，花 12 体力}
+      - {id: hero, name: 英雄召唤免费一次, do: [summon.hero]}
+      - {id: equip, name: 装备召唤免费一次, do: [summon.equip]}
+      - {id: contract, name: 契约抽卡, do: [contract], tip: 程序只会抽卡将契约点花完，需要提前选定好角色}
+  - id: guild
+    name: 公会
+    items:
+      - {id: signin, name: 签到, do: [guild.signin, guild_reward.signin], hint: 早上签对角线上靠中心的空格，晚上领连线奖励}
+      - {id: donate, name: 捐献, do: [guild.donate], opts: [guild_donate]}
+      - {id: team, name: 团队挖矿, do: [guild.team], hint: 换日后第一次去抢位}
+      - {id: mine, name: 个人挖矿, do: [guild.mine]}
+      - {id: mine_claim, name: 挖矿收益领取, do: [guild_reward.claim]}
+      - {id: reward, name: 贡献奖励宝箱, do: [guild_reward.reward]}
+  - id: adventure
+    name: 冒险
+    items:
+      - {id: chest, name: 辉煌航迹宝箱, do: [adventure.chest, collect.adv_chest]}
+      - {id: trial, name: 初始试炼, do: [adventure.glory_trial]}
+      - {id: material, name: 素材关卡, do: [adventure.material], opts: [material_type, element_stage]}
+  - id: arrive
+    name: 降临
+    items:
+      # 只有这一项：面板里点「降临」直接弹选关窗（用户 2026-12-11：不要再多一层「把体力花完」的子目录）
+      - {id: sweep, name: 扫降临, do: [arrive], opts: [arrive_plan, stamina_buy]}
+  - id: pvp
+    name: 竞技
+    items:
+      - {id: arena, name: 竞技场挑战, do: [arena.fights], opts: [arena_targets, arena_buy, report_loss]}
+      - {id: arena_reward, name: 竞技场每日奖励, do: [arena.reward]}
+      - {id: glory, name: 荣耀之巅挑战, do: [glory.free, glory.buy, glory.extra], opts: [glory_buy], hint: 休赛时自动跳过，不用取消勾；新赛季开赛程序会自动重新勾上}
+      - {id: glory_chest, name: 荣耀之巅宝箱, do: [glory.chest, collect.glory_chest]}
+  - id: tasks
+    name: 任务
+    items:
+      - {id: daily, name: 每日任务 + 宝箱, do: [tasks.daily]}
+      - {id: guild, name: 公会任务, do: [tasks.guild]}
+      - {id: weekly, name: 每周任务, do: [tasks.weekly]}
+
+options:
+  # 月卡每日赠礼以前是选项 gifts_monthly，2026-12-04 起是「配置」栏福利里的一项
+  # diamond: true 的几项会花钻石：面板「配置」栏对应小项展开后用加减按钮选次数（标「需要花费钻石」）；max＝游戏里每天最多能买几次
+  - id: stamina_buy
+    name: 买体力
+    type: int
+    diamond: true
+    max: 10
+    unit: 次
+    default: 0
+    hint: 每次 +120 体力，在降临扫荡前买
+  - id: banquet_friends
+    name: 宴席邀请好友
+    type: int
+    diamond: true
+    max: 4
+    unit: 位
+    zero: 不邀
+    default: 0                # 花钻石的选项默认都不花（2026-12-09 开源准备），要花的自己在「配置」栏调
+    hint: 每位 +12 体力，两场宴席都邀；不邀就只吃免费的 120 体力
+  - id: arena_buy
+    name: 竞技场多买挑战次数
+    type: int
+    diamond: true
+    max: 20
+    unit: 次
+    default: 0
+    hint: 免费 5 次打完后再买，买来的次数接着打目标
+  - id: glory_buy
+    name: 荣耀之巅多买挑战次数
+    type: int
+    diamond: true
+    max: 20
+    unit: 次
+    default: 0
+    hint: 免费 5 次打完后，回主页重进再买
+  - id: arrive_plan
+    name: 降临每天扫哪几关
+    type: plan                # 面板「配置」栏降临那一项里有专门的选关卡片（活动卡图 + 游戏里的路径），不在「选项」对话框里显示
+    hint: 从上往下扫：每条扫到体力不够（或扫满填的次数）再轮到下一条；勾「往低关降」的，体力不够这关就降一关接着扫。本期没有的活动自动跳过，体力还剩就自动改扫别的活动
+    default:
+      - {ev: dark_magic, stage: 5, times: 0, down: true}
+    # 降临关卡目录（樱境 2026-12-03 普查，见 recon/游戏知识-樱境物语.md 末节）。活动换期时改 events；areas 是游戏里固定的分类。
+    # art：面板选活动时显示的活动卡图（tools/draw_icons.py 的 BANNERS 自己画的：活动名 + 底色，不用游戏截图；换期时在那里加一条）。
+    # token：这个活动掉的代币（游戏里点顶栏代币旁的「?」看名字；图标在 tools/draw_icons.py 里照着画一个，放 art/icons/）。
+    # stages：每关单次掃蕩的体力，只列能扫荡的关（没三星 / 一次性的不列）；null＝没量过，跑的时候程序自己读。
+    catalog:
+      checked: "2026-12-11"     # 2.3.0 周年庆：期间活动（丰饶之女神，12-09 结束，已从目录删）结束，左列只剩「循环活动」一个分类，里面 12 条：
+                                # 火 / 水 / 风 / 土 / 光 / 暗 各有 (物理)、(魔法)，都到 12-30 09:00（12-11 平板普查，12 条全列）。
+                                # 每条 5 关，单次掃蕩 8/10/12/15/20 体力；物理掉元素皮革、魔法掉元素纤维（合成角色专属头盔），代币各属性一种「x之碑」。
+                                # stages 列全 5 关（用户 2026-12-11：别的玩家可能只通关了前几关，面板里每关都能选；没打通的关扫荡是灰的，程序跳过往下降）。
+      # kind: ruins＝遗迹活动（用户 2026-12-12）：不选关，永远从最高关开始、扫不了自动往下降；以后新开的「x之遗迹」都写上。别的活动不写。
+      # groups：首页倒计时并成一行的活动（events 里写 group:）。12 条遗迹是周年庆才一下子全开的，平时没这么多（用户 2026-12-11）
+      groups:
+        - {id: ruins, name: 周年遗迹全家桶, art: arrive/ruins_all.jpg}
+      areas:
+        - {id: period, card: event, tab: 期间活动, icon: hourglass, name: 期间活动, where: 降临 › 左卡「降临」› 左列沙漏}
+        - {id: rerun, card: event, tab: 降临活动, icon: sword, name: 降临活动, where: 降临 › 左卡「降临」› 左列宝剑}
+        - {id: cycle, card: event, tab: 循环活动, icon: cycle, name: 循环活动, where: 降临 › 左卡「降临」› 左列循环箭头}
+        - {id: trial, card: event, tab: 角色体验, icon: gamepad, name: 角色体验, where: 降临 › 左卡「降临」› 左列手柄, manual: 一次性，需手动打}
+        # pick: false＝面板「换一个」里不列（用户 2026-12-03：记忆档案馆一般不打，只选有时间限制的降临活动）；引擎照旧认得
+        - {id: m_event, pick: false, card: memory, tab: 记忆活动关卡, icon: hourglass, name: 记忆活动关卡, where: 降临 › 右卡「记忆档案馆」› 左列沙漏}
+        - {id: m_arrive, pick: false, card: memory, tab: 记忆降临关卡, icon: sword, name: 记忆降临关卡, where: 降临 › 右卡「记忆档案馆」› 左列宝剑}
+      events:
+        - {id: fire_phys, art: arrive/fire_phys.jpg, area: cycle, group: ruins, kind: ruins, name: 火之遗迹(物理), match: [火之遗迹, 物理], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
+           token: {name: 炽炎之碑, icon: icons/token_fire.png},
+           drop: 元素皮革（合成角色专属头盔）、炽炎之碑}
+        - {id: fire_magic, art: arrive/fire_magic.jpg, area: cycle, group: ruins, kind: ruins, name: 火之遗迹(魔法), match: [火之遗迹, 魔法], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
+           token: {name: 炽炎之碑, icon: icons/token_fire.png},
+           drop: 元素纤维（合成角色专属头盔）、炽炎之碑}
+        - {id: water_phys, art: arrive/water_phys.jpg, area: cycle, group: ruins, kind: ruins, name: 水之遗迹(物理), match: [水之遗迹, 物理], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
+           token: {name: 怒水之碑, icon: icons/token_water.png},
+           drop: 元素皮革（合成角色专属头盔）、怒水之碑}
+        - {id: water_magic, art: arrive/water_magic.jpg, area: cycle, group: ruins, kind: ruins, name: 水之遗迹(魔法), match: [水之遗迹, 魔法], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
+           token: {name: 怒水之碑, icon: icons/token_water.png},
+           drop: 元素纤维（合成角色专属头盔）、怒水之碑}
+        - {id: wind_phys, art: arrive/wind_phys.jpg, area: cycle, group: ruins, kind: ruins, name: 风之遗迹(物理), match: [风之遗迹, 物理], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
+           token: {name: 狂风之碑, icon: icons/token_wind.png},
+           drop: 元素皮革（合成角色专属头盔）、狂风之碑}
+        - {id: wind_magic, art: arrive/wind_magic.jpg, area: cycle, group: ruins, kind: ruins, name: 风之遗迹(魔法), match: [风之遗迹, 魔法], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
+           token: {name: 狂风之碑, icon: icons/token_wind.png},
+           drop: 元素纤维（合成角色专属头盔）、狂风之碑}
+        - {id: earth_phys, art: arrive/earth_phys.jpg, area: cycle, group: ruins, kind: ruins, name: 土之遗迹(物理), match: [土之遗迹, 物理], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
+           token: {name: 破山之碑, icon: icons/token_earth.png},
+           drop: 元素皮革（合成角色专属头盔）、破山之碑}
+        - {id: earth_magic, art: arrive/earth_magic.jpg, area: cycle, group: ruins, kind: ruins, name: 土之遗迹(魔法), match: [土之遗迹, 魔法], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
+           token: {name: 破山之碑, icon: icons/token_earth.png},
+           drop: 元素纤维（合成角色专属头盔）、破山之碑}
+        - {id: light_phys, art: arrive/light_phys.jpg, area: cycle, group: ruins, kind: ruins, name: 光之遗迹(物理), match: [光之遗迹, 物理], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
+           token: {name: 光耀之碑, icon: icons/token_light.png},
+           drop: 元素皮革（合成角色专属头盔）、光耀之碑}
+        - {id: light_magic, art: arrive/light_magic.jpg, area: cycle, group: ruins, kind: ruins, name: 光之遗迹(魔法), match: [光之遗迹, 魔法], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
+           token: {name: 光耀之碑, icon: icons/token_light.png},
+           drop: 元素纤维（合成角色专属头盔）、光耀之碑}
+        - {id: dark_phys, art: arrive/dark_phys.jpg, area: cycle, group: ruins, kind: ruins, name: 暗之遗迹(物理), match: [暗之遗迹, 物理], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
+           token: {name: 暗影之碑, icon: icons/token_dark.png},
+           drop: 元素皮革（合成角色专属头盔）、暗影之碑, note: 限暗属性物理系}
+        - {id: dark_magic, art: arrive/dark_magic.jpg, area: cycle, group: ruins, kind: ruins, name: 暗之遗迹(魔法), match: [暗之遗迹, 魔法], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
+           token: {name: 暗影之碑, icon: icons/token_dark.png},
+           drop: 元素纤维（合成角色专属头盔）、暗影之碑}
+        - {id: show, area: m_event, name: 演出惊魂, match: 演出惊魂, stages: [8, null, null, null, 20, 25, null, null, null],
+           drop: 档案馆兑换代币（换专属装备、角色碎片）, note: 往期活动}
+        - {id: sand, area: m_event, name: 沙尘之风, match: 沙尘之风, stages: [null, null, null, null, null, null, null, null, null],
+           drop: 一捧细沙（档案馆兑换：专属装备、风属性宝晶碎片）, note: 往期活动}
+        - {id: aphro, area: m_arrive, name: 英雄降临【阿芙罗狄忒】, match: 阿芙罗狄, stages: [8, null, null, null, null, null],
+           drop: 阿芙罗狄忒活动币；每关有稀有掉落「阿芙罗狄忒晋升宝晶」, note: 往期活动}
+  # 用户 2026-12-04：每轮做第一段之前、最后一段之后，把体力、代币、竞技场名次各截一张，查阅栏里「完成前 / 完成后」并排看（tasks.py 的 STATUS_SHOTS）
+  - id: status_shots
+    name: 统计每轮道具及代币变化   # 2026-12-10：截图只给程序读数字，用户只看数字
+    type: bool
+    default: true             # 用户 2026-12-06：每场都要能回头查，默认开
+
+    card: shots               # 面板「配置」栏单独一张卡片，不在「选项」对话框里
+    hint: 每轮多花 1–3 分钟进页面读数字，只看不点
+  - id: arena_targets
+    name: 竞技场目标
+    type: text
+    default: ""
+    placeholder: 玩家名字
+    private: true               # 配置码里不带（别的玩家的名字，换个号也用不上）
+    help: 多个名字用逗号分隔，不填就不打
+    hint: 填要打的玩家名字，逗号分隔；列表滑到顶，从上往下找排名最高的那个目标再打。不填就不打
+  - id: report_loss
+    name: 竞技场打输时汇报目标
+    type: bool
+    default: true
+    hint: 打输也在日志里写清打的是谁
+  - id: material_type
+    name: 素材关卡类型
+    type: choice                # 2026-12-12 用户：点图标选，不让玩家填字。顺序＝游戏里左列从上到下（tasks.py 的 MAT_TYPES）
+    default: exp
+    # 2026-12-13 用户：补上「元素试炼」大类（游戏里左上「三」下拉框切换）。groups＝面板里分两排显示，各带一个小标题；程序自己切大类
+    groups: [[角色素材, [shield, sword, aim, cross, arrows, heart, exp]], [元素试炼, [fire, water, wind, earth, light, dark]]]
+    choices: [[shield, 镇守挑战], [sword, 冲锋挑战], [aim, 精准挑战], [cross, 应援挑战], [arrows, 轰炸挑战], [heart, 礼物挑战], [exp, 经验书挑战],
+              [fire, 火之元素试炼塔], [water, 水之元素试炼塔], [wind, 风之元素试炼塔], [earth, 土之元素试炼塔], [light, 光之元素试炼塔], [dark, 暗之元素试炼塔]]
+    icons: {shield: material/shield.svg, sword: material/sword.svg, aim: material/aim.svg, cross: material/cross.svg, arrows: material/arrows.svg, heart: material/heart.svg, exp: material/exp.svg,
+            fire: material/fire.svg, water: material/water.svg, wind: material/wind.svg, earth: material/earth.svg, light: material/light.svg, dark: material/dark.svg}
+  - id: element_stage
+    name: 元素试炼扫第几关
+    type: choice                # 每座塔 6 关（关卡1–4 + 两个带名字的关）；只在上面选了元素试炼时显示（when）
+    default: "6"
+    when: {material_type: [fire, water, wind, earth, light, dark]}
+    choices: [["1", 关卡1], ["2", 关卡2], ["3", 关卡3], ["4", 关卡4], ["5", 第5关], ["6", 第6关]]
+    labels: {"1": "1", "2": "2", "3": "3", "4": "4", "5": "5", "6": "6"}
+  - id: guild_donate
+    name: 公会捐献次数
+    type: int
+    max: 5
+    unit: 次
+    zero: 不捐
+    default: 5
+    hint: 每次 5000 金币；每天最多 5 次
+
+# 手动模式（不定时，点一次「一键做完今天」）按这个顺序做完所有段：先把能领的体力领了，最后花体力、领任务
+# 首页倒计时里不在目录里的那几行（游戏里读到的）用哪张卡图做背景
+deadline_art: {glory_end: pvp/glory.jpg, glory_open: pvp/glory.jpg}
+
+oneshot: [boot, gifts, banquet, friends, mail, summon, guild, guild_reward, contract, adventure, arena, glory, collect, arrive, tasks]
+
+# 每天三次登录（北京时间）。面板「配置」栏的「每天几点跑」可以改每次的时间（存 config/times_sakura_eden.json，盖过这里的 time）。tools/run_slot.py 按这里跑，Windows 计划任务按 UTC 触发（北京没有夏令时）。
+# 每一段都要落在某一次里；各段自己会判断「今天做过没有 / 时段到没到」，重跑不会多花。
+# 随时间累积、有上限的（用户 2026-11-26：最后一次登录全部领一次）：
+#   体力 每 5 分钟 +1，自然回到 200 为止（约 16.7 小时）→ 06:10 和 22:30 都花光（06:10→22:30 约 16.3 小时，回不满，不浪费）
+#   契约额度 每 3 分钟 +1，上限 240（约 12 小时）→ 三次都抽（06:10→22:30 超过 12 小时，会溢出一部分，三次登录下没法避免）
+#   辉煌航迹宝箱 每小时 +1，上限 24 → 05:05 冒险段顺手领 + 22:30 collect 段再领
+#   荣耀之巅宝箱（紫色代币，挂着涨）→ 06:10 荣耀之巅段顺手领 + 22:30 collect 段再领
+#   竞技场、荣耀之巅：换日后不马上刷新（2026-11-30 周一 05:03 竞技场「排名结算中」还要 26 分钟，荣耀之巅次数还是 0/5）→ 用户 2026-12-01 定：都挪到 06:10 打
+#   特惠礼包每日免费（资源/钻石/月卡）：05:01 刚换日时商城常还是昨天的状态（11-27 实测 05:04 显示已领、22:40 才亮红点）→ 只在 06:10 领（用户 2026-11-27）；召唤免费同理，也只在 06:10
+#   好友送的体力（实时攒）、邮件（好友吃席送的体力也在里面）、公会挖矿奖励（挖完 2 小时攒着）、公会贡献奖励（会员捐了才涨）→ 只在 22:30 领
+# 定时页「每天运行 N 次」的预设（用户 2026-12-12）：N＝下面 schedule 的次数时就用 schedule 本身；这里写别的次数。
+# 没写到的次数：加一次＝多一张空卡片让玩家自己点，减一次＝最后一次并到前一次。
+presets:
+  1:
+    - {time: "22:30", segments: [boot, gifts, banquet, friends, mail, summon, guild, guild_reward, contract, adventure, arena, glory, collect, arrive, tasks]}
+  2:
+    - {time: "06:10", segments: [boot, gifts, banquet, summon, guild, contract, adventure, arena, glory, arrive]}
+    - {time: "22:30", segments: [boot, banquet, friends, mail, guild_reward, collect, contract, arrive, tasks]}
+  4:
+    - {time: "05:05", segments: [boot, guild, contract, adventure]}
+    - {time: "06:10", segments: [boot, gifts, banquet, summon, contract, arena, glory, arrive]}
+    - {time: "14:30", segments: [boot, contract, arrive]}
+    - {time: "22:30", segments: [boot, banquet, friends, mail, guild_reward, collect, contract, arrive, tasks]}
+
+schedule:
+  - id: dawn
+    time: "05:05"     # 用户 2026-11-30：周一 05:00 辉煌航迹更新慢，05:01 进去显示「还未开放」，改晚 4 分钟
+    name: 换日后第一次：抢团队挖矿 + 刷新的免费项
+    segments: [boot, guild, contract, adventure]
+  - id: morning
+    time: "06:10"
+    name: 特惠礼包 + 左场宴席（邀好友）+ 召唤（单抽券、免费）+ 抽契约 + 竞技场 + 荣耀之巅 + 花光体力
+    segments: [boot, gifts, banquet, summon, contract, arena, glory, arrive]
+  - id: night
+    time: "22:30"
+    name: 最后一次：右场宴席 + 累积类全部领一次 + 抽契约 + 花光体力 + 任务宝箱
+    segments: [boot, banquet, friends, mail, guild_reward, collect, contract, arrive, tasks]
+
+segments:
+  - id: boot
+    name: 启动游戏
+    steps:
+      launch: 打开游戏
+      title: 标题页点「进入游戏」
+      login: 关掉登录弹窗
+      home: 确认已到主页
+  - id: gifts
+    name: 特惠礼包
+    note: 主页右上「特惠礼包」；只点黄底「领取」，黄底带价格的是购买（禁区）
+    steps:
+      open: 打开特惠礼包
+      resource: 资源 → 每日免费赠礼
+      diamond: 钻石 → 每日免费钻石
+      subscription: 订阅/月卡 → 月卡每日赠礼
+      back: 回主页
+  - id: banquet
+    name: 宴席
+    note: 福利 → 宴席；两场各一次
+    steps:
+      left: 左场 06:10–13:59
+      right: 右场 14:00–06:00
+      back: 回主页
+  - id: friends
+    name: 好友
+    note: 一键赠送 + 一键领取（送体力是实时的，放最后一次登录领最好）
+    steps:
+      give: 一键赠送
+      claim: 一键领取体力
+      back: 回主页
+  - id: mail
+    name: 邮件
+    note: 一键领取；一次最多 30 封，领到空为止
+    steps:
+      claim: 一键领取
+      back: 回主页
+  - id: summon
+    name: 召唤
+    note: 召唤 → 常驻 → 英雄召唤：先点单抽券问号 → 讨伐「前往取得」→ 掃蕩一次（12 体力，每天 1 次，优先于降临）；再英雄召唤与装备召唤各一次免费，05:00 刷新
+    steps:
+      ticket: 讨伐扫荡一次领英雄单抽券
+      hero: 英雄召唤免费一次
+      equip: 装备召唤免费一次
+      back: 回主页
+  - id: contract
+    name: 契约
+    note: 只抽当前选中的角色；十连为主，剩 20 以上单抽花完
+    tip: 程序只会抽卡将契约点花完，需要提前选定好角色   # 面板里这一段的名字下面一直显示（用户 2026-12-04）
+    steps:
+      draw: 抽到额度用完
+      back: 回主页
+  - id: guild
+    name: 公会任务（挖矿、签到、贡献（金币））
+    note: 05:05 那次做：公会签到（两条对角线上挑空格，越靠中心越优先）；大厅捐献；团队挖矿每行点一个绿色加号，点满可执行次数；个人一键挖矿
+    steps:
+      enter: 进公会
+      signin: 公会签到
+      donate: 大厅初级捐献
+      team: 团队挖矿
+      mine: 个人一键挖矿
+      back: 回主页
+  - id: guild_reward
+    name: 公会奖励（连线奖励、挖矿奖励、贡献宝箱）
+    note: 22:30 那次做：签到板全公会共用、05:00 清空，白天大家签了才连成线，晚上领连线奖励；贡献奖励要等会员捐够、挖矿要挖完 2 小时才能领，所以放晚上
+    steps:
+      enter: 进公会
+      signin: 领签到连线奖励
+      reward: 领贡献奖励
+      claim: 挖矿一键领取
+      back: 回主页
+  - id: adventure
+    name: 冒险
+    note: 冒险 → 辉煌航迹宝箱 / 初始试炼 / 素材关卡扫荡
+    steps:
+      chest: 辉煌航迹宝箱搜集物资
+      glory_trial: 初始试炼
+      material: 素材关卡扫荡
+      back: 回主页
+  - id: arrive
+    name: 降临
+    note: 按面板选的关卡扫（默认 暗之遗迹(魔法) 第 5 关往下降）；选的活动结束了 / 本期没有 / 扫完还剩体力，就按目录自动改扫别的活动
+    steps:
+      buy: 买体力
+      hourglass: 扫荡到体力用完
+      back: 回主页
+  - id: arena
+    name: 竞技场
+    note: 列表滑到顶，按目标 ID 从上往下找排名最高的打，免费 5 次 + 按「花钻石」卡片买的次数
+    steps:
+      enter: 进竞技场
+      fights: 挑战目标
+      reward: 每日奖励一键领取
+      back: 回主页
+  - id: glory
+    name: 荣耀之巅
+    note: 宝箱 + 免费 5 次，再按选项买次数继续
+    steps:
+      enter: 进荣耀之巅
+      chest: 领荣耀之巅宝箱
+      free: 打完 5 次免费
+      buy: 买挑战次数
+      extra: 打完买来的次数
+      back: 回主页
+  - id: collect
+    name: 领累积奖励
+    note: 辉煌航迹宝箱（每小时 +1，上限 24）、荣耀之巅宝箱（紫色代币）；体力/契约/好友/邮件/公会挖矿在各自的段里
+    steps:
+      adv_chest: 辉煌航迹宝箱
+      glory_chest: 荣耀之巅宝箱
+      back: 回主页
+  - id: tasks
+    name: 任务宝箱
+    note: 任务图标在「契约」右边；每日/公會各点一次「领取」就会一次领完并开宝箱；每周只看有没有红点
+    steps:
+      daily: 每日任务 + 宝箱
+      guild: 公会任务
+      weekly: 每周任务
+      back: 回主页
