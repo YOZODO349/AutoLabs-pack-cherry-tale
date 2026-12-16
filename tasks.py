@@ -46,6 +46,9 @@ HOME_FRIENDS = (2367, 137)        # 好友（两个小人中间爱心）
 HOME_MAIL = (2487, 137)           # 信箱（信封）
 PROFILE_X = (2495, 147)           # 好友资料页（玩家资讯 / 队伍情报）右上 X
 PROFILE_TABS_ROI = (300, 300, 1400, 160)
+ACCOUNT_ROI = (0, 190, 440, 130)  # 自己的「帐号」页左栏第一格「帐号资讯」（主页左上名牌点进来的那页，右上是小房子）
+MAIL_TITLE_ROI = (1080, 180, 400, 110)    # 信箱窗顶上正中的「信箱」
+MAIL_X = (2382, 205)                      # 信箱窗右上 X
 
 # 只认这几小块，不认整屏（2026-12-06：手机上认一次整屏 6.5 秒、烧 24 秒 CPU，回主页 / 登录弹窗每一圈都认，手机发烫）。
 # 位置是在 800 多张历史截图上量的（runs/ocr_roi/），每块四周留了约 40 像素。
@@ -147,13 +150,31 @@ def ensure_running(e: Engine) -> bool:
 
 
 def wake_home(e: Engine, tries: int = 3) -> bool:
-    """主页会进入「观赏模式」把 UI 全藏起来；点空白能唤回来。"""
+    """主页会进入「观赏模式」把 UI 全藏起来；点空白能唤回来。
+
+    2026-12-14 平板：(250, 200) 在界面露着的主页上是左上角的名牌，点中就进自己的帐号页。主页正在露出来的那一下
+    认不出来，所以隔一会儿再看一眼，两次都不是主页才点。"""
     for _ in range(tries):
+        if e.see("home"):
+            return True
+        e.sleep(0.6)
         if e.see("home"):
             return True
         e.tap(*BLANK, "点空白唤回界面")
         e.sleep(1.2)
     return bool(e.see("home"))
+
+
+def leave_account(e: Engine, frame=None, text: str | None = None) -> bool:
+    """自己的帐号页（2026-12-14 平板 20:17：「点空白唤回界面」点在主页名牌上进来的，之后每 5 秒点一下空白都落在这页里，
+    强制重启后又重复一遍）：右上是小房子，点它回主页。text：调用的人已经把 ACCOUNT_ROI 认过了就传进来。"""
+    text = e.ocr_spots([ACCOUNT_ROI], frame) if text is None else text
+    if "帐号资讯" not in text:
+        return False
+    e.log("停在帐号页（点到了主页左上的名牌），点小房子回主页", "warn")
+    e.tap(*HOME_HOUSE, "帐号页回主页")
+    e.sleep(2)
+    return True
 
 
 def is_banner(e: Engine, frame=None, text: str | None = None) -> bool:
@@ -176,30 +197,39 @@ def settle_home(e: Engine) -> None:
     for _ in range(3):
         e.sleep(2.5)
         frame = e.frame()
-        text = e.ocr_spots([HINT_ROI, ATTEND_TITLE_ROI, *BANNER_SPOTS], frame)
+        text = e.ocr_spots([HINT_ROI, ATTEND_TITLE_ROI, *BANNER_SPOTS, ACCOUNT_ROI], frame)
         if close_banner(e, frame, text):
             continue
         if "请点击任一处" in text:
             e.tap(*LOGIN_TAP_ANY, "关奖励弹窗")
         elif "每日出席活动" in text:
             e.tap(*DAILY_ATTEND_X, "关每日出席")
+        else:
+            leave_account(e, frame, text)
 
 
-HOME_SPOTS = [HINT_ROI, DIALOG_ROI, (1000, 360, 560, 90)]   # 回主页路上要认的：奖励窗、系统讯息弹窗、标题页、竞技场结算、搜集物资窗标题
-LOGIN_SPOTS = [HINT_ROI, DIALOG_ROI, ATTEND_TITLE_ROI, WEEK_TITLE_ROI, *BANNER_SPOTS, GIFTS_TITLE_ROI]
+HOME_SPOTS = [HINT_ROI, DIALOG_ROI, (1000, 360, 560, 90), ACCOUNT_ROI, MAIL_TITLE_ROI]   # 回主页路上要认的：奖励窗、系统讯息弹窗、标题页、竞技场结算、搜集物资窗标题、帐号页、信箱窗
+LOGIN_SPOTS = [HINT_ROI, DIALOG_ROI, ATTEND_TITLE_ROI, WEEK_TITLE_ROI, *BANNER_SPOTS, GIFTS_TITLE_ROI, ACCOUNT_ROI]
+VIEW_MODE_S = 60        # 主页静置这么久才会进观赏模式；刚点过屏幕的这段时间里不用去点空白
 
 
 def close_login_popups(e: Engine, rounds: int = 16) -> bool:
-    """登录后的一串弹窗：7 天登录 → 每日出席 → 通行证 → 活动 banner。"""
+    """登录后的一串弹窗：7 天登录 → 每日出席 → 通行证 → 活动 banner。
+
+    2026-12-14 平板 20:17：以前每一圈认不出主页就先点一下 (250, 200)，主页加载出来的那一下正好点在名牌上，进了帐号页。
+    刚登录的主页不会是观赏模式（静置 60 秒才进），所以这里只在 60 秒没点过屏幕、画面上又什么都认不出时才点空白。"""
+    touched = time.monotonic()
     for _ in range(rounds):
-        if e.see("home") or wake_home(e, tries=1):
-            return True
         frame = e.frame()
+        if e.see("home", frame):
+            return True
         if e.see("net_confirm", frame=frame):
+            touched = time.monotonic()
             net_ok(e)
             e.sleep(1.5)
             continue
         text = e.ocr_spots(LOGIN_SPOTS, frame)
+        known = True
         if "请点击任一处" in text:
             e.tap(*LOGIN_TAP_ANY, "关奖励弹窗")
             e.sleep(1.5)
@@ -222,8 +252,18 @@ def close_login_popups(e: Engine, rounds: int = 16) -> bool:
             e.log("登录后停在特惠礼包页，按返回退出")
             e.dev.back()
             e.sleep(2)
+        elif leave_account(e, frame, text):
+            pass
         else:
-            e.sleep(2)
+            known = False
+            if time.monotonic() - touched >= VIEW_MODE_S:
+                if wake_home(e, tries=1):
+                    return True
+                touched = time.monotonic()
+            else:
+                e.sleep(2)
+        if known:
+            touched = time.monotonic()
     return bool(e.see("home"))
 
 
@@ -271,6 +311,12 @@ def _go_home(e: Engine, tries: int = 6) -> None:
             continue
         if "进入游戏" in text:
             raise StepFailed("停在标题页，不是内页")
+        if leave_account(e, frame, text):
+            continue
+        if "信箱" in text and "信箱" in e.ocr_text(MAIL_TITLE_ROI, frame):    # 信箱是个窗，没有小房子：点它右上的 X
+            e.tap(*MAIL_X, "关信箱")
+            e.sleep(1.5)
+            continue
         if close_profile(e, frame):
             continue
         skip = next(((x, y) for t, x, y in e.ocr_boxes(TRIAL_SKIP_ROI, frame) if "skip" in t.lower()), None)
@@ -285,6 +331,8 @@ def _go_home(e: Engine, tries: int = 6) -> None:
             e.tap(2463, 1438, "退出竞技场结算")
             e.sleep(3)
             continue
+        if e.see("home"):                       # 认字的这一会儿主页已经出来了：别点小房子，主页上那个位置是信箱图标
+            return                              # （2026-12-14 平板：关掉信箱后又点开，来回绕了三圈才靠返回键出去）
         e.tap(*HOME_HOUSE, "右上小房子回主页")
         e.sleep(2)
         if i == 2:
@@ -398,7 +446,7 @@ def boot(e: Engine) -> None:
     with e.step("home"):
         settle_home(e)
         if not wake_home(e):
-            raise StepFailed("主页没有认出来")
+            go_home(e, tries=4)                 # 2026-12-14 平板：这时多半是点到名牌进了帐号页；回不去报 HomeLost，引擎强制重启
 
 
 # --------------------------------------------------------------------------- tiny tools
@@ -458,7 +506,8 @@ def friends(e: Engine) -> None:
 
 def mail(e: Engine) -> None:
     with e.step("claim"):
-        open_from_home(e, HOME_MAIL, "信箱", "一键领取", title_roi=(1900, 1330, 600, 150),
+        # 没有可领的邮件时「一键领取」是灰的，认出来只有「键领取」（2026-12-15 平板 07:41 被当成没进信箱页）
+        open_from_home(e, HOME_MAIL, "信箱", ["一键领取", "键领取"], title_roi=(1900, 1330, 600, 150),
                        icon_text="召唤", icon_at=(2481, 339))
         got = 0
         for _ in range(4):
@@ -2146,7 +2195,7 @@ TAB_X, TAB_YS = 227, (254, 366, 477, 588)   # 左列分类图标，自上而下�
 LIST_X, LIST_YS = 588, (388, 612, 842, 1075, 1305, 1535)   # 左列活动条目（先滑到顶）；点一下只是选中，名字在中间面板
 # 樱境 2026-12-11：滑到底时最后一条（12 条遗迹的暗之遗迹(魔法)）只露上半截在 1450–1600，旧的 5 行点不到它，22:30 两次一直没找到；早上碰巧滑得没那么底才找到
 STAGE_X, STAGE_Y1, STAGE_DY = 1975, 545, 180   # 通关奖励第 n 张卡左边的绿色关卡图标：y = 545 + 180*(n-1)，只露出 5 张
-STAGE_NEXT = (2528, 790)            # 关卡页右边「》」下一关（ERO LABS 悬浮钮常压在上面，第一下可能只把它挪开）
+STAGE_LAST_Y = 1230                # 通关奖励滑到底后末行。详情页右侧翻页箭头被悬浮窗遮住，不点
 STAGE_SWEEP5 = (1440, 1243)         # 关卡详情「扫荡五次」：体力不够 5 次时游戏按最多能扫的次数扣（用户 2026-11-25）
 STAGE_SWEEP1 = (1880, 1243)         # 关卡详情「掃蕩」单次（繁体 OCR 读不出，按坐标点）
 SWEEP_AGAIN5 = (1279, 1186)         # 扫荡结果窗「再扫5次」
@@ -2340,6 +2389,11 @@ def _pick_event(e: Engine, ev: dict) -> bool:
     上次在哪条找到的先点那条（12 条遗迹的暗之遗迹(魔法)在最后，一条条点要 70 秒，网差时中途常被断线打断）。"""
     if _event_shown(e, ev):
         return True
+    if ev.get("last_entry"):
+        # 神之焰在一次性纪念塔之后。先直达末行，列表改版时仍须核对标题。
+        _list_down(e)
+        if _try_entry(e, ev, 1440):
+            return True
     slot = _slot_get(e, ev)
     if slot:
         _list_top(e)
@@ -2400,37 +2454,44 @@ def _on_stage_page(e: Engine) -> bool:
     return has_text(e, (40, 40, 260, 140), "关卡") and has_text(e, STAGE_ROI, "扫荡五次")
 
 
-def _open_stage(e: Engine, n: int) -> bool:
-    """点第 n 张通关奖励卡，直到真的进了「关卡n」详情页。"""
-    for _ in range(3):
-        e.tap(STAGE_X, STAGE_Y1 + STAGE_DY * (n - 1), f"第 {n} 个关卡")
+def _goto_stage(e: Engine, n: int, total: int) -> bool:
+    """从通关奖励列表两端定位，进入后核对关号，绝不在详情页盲点翻页。"""
+    y = STAGE_Y1 + STAGE_DY * (n - 1)
+    if total > 5:
+        start, end = (1300, 460) if n > 5 else (460, 1300)
+        e.dev.swipe(2000, start, 2000, end, 500)
+        e.sleep(2)
+        if n > 5:
+            y = STAGE_LAST_Y - STAGE_DY * (total - n)
+    for attempt in range(3):
+        # 末行和详情页单扫按钮重叠。只有仍在降临列表时才可重试。
+        if attempt and not has_text(e, (40, 40, 260, 140), "降临"):
+            return False
+        e.tap(STAGE_X, y, f"第 {n} 个关卡")
         t0 = time.monotonic()
         while time.monotonic() - t0 < 8:
             e.sleep(1)
-            if _on_stage_page(e) and has_text(e, STAGE_TITLE_ROI, f"关卡{n}"):
-                return True
+            if has_text(e, (40, 40, 260, 140), "关卡"):
+                title = e.ocr_text(STAGE_TITLE_ROI)
+                number = re.search(r"关卡\s*(\d+)", title)
+                if number:
+                    return int(number.group(1)) == n
     return False
 
 
-def _goto_stage(e: Engine, n: int) -> bool:
-    """右列只露出前 5 关：第 6 关以后先进第 5 关，再在关卡页点右边「》」一关关往后翻。"""
-    if not _open_stage(e, min(n, 5)):
-        return False
-    for k in range(6, n + 1):
-        for _ in range(4):
-            e.tap(*STAGE_NEXT, "下一关")
-            e.sleep(2)
-            if has_text(e, STAGE_TITLE_ROI, f"关卡{k}"):
-                break
-        else:
-            return False
-    return True
-
-
 def _stage_cost(e: Engine, n: int) -> int:
-    """单次掃蕩的体力：读「扫荡五次」后面那个数；读不到按丰饶之女神实测 10*n。"""
-    m = re.search(r"扫荡五次\s*(\d+)", e.ocr_text(STAGE_ROI))
-    return int(m.group(1)) if m else 10 * n
+    """只读绿色单扫按钮的价格，避免把灰按钮上的五次总价当成单价。"""
+    frame = e.settled_frame()
+    b, g, r = frame[1215:1265, 1770:1960, :3].mean(axis=(0, 1))
+    if g - max(r, b) < 40:
+        text = e.ocr_text(STAGE_ROI, frame)
+        if not any(s in text for s in ("未解锁", "前一关", "扫荡五次")):
+            raise StepFailed(f"关卡{n}未显示扫荡区")
+        return 0
+    price = e.ocr_text((1620, 1190, 155, 104), frame).strip()
+    if price.isdecimal() and int(price) > 0:
+        return int(price)
+    raise StepFailed(f"读不出关卡{n}的单次体力")
 
 
 def _sweep_result(e: Engine) -> tuple[int, bool] | None:
@@ -2487,6 +2548,8 @@ def _sweep_stage(e: Engine, n: int, key: str, times: int) -> tuple[int, int | No
     """在第 n 关的关卡页上扫到体力不够（times>0 时最多扫到今天一共 times 次）。
     返回（扫了几次, 扫前体力, 扫后体力, 这关能不能扫, 单次体力）。"""
     cost = _stage_cost(e, n)
+    if not cost:
+        return 0, None, None, False, 0
     first = last = None
     swept = retried = 0
     for _ in range(40):
@@ -2665,7 +2728,7 @@ def _arrive_one(e: Engine, it: dict, r: dict, first: dict, quiet: bool = False) 
         grey = f"arrive_grey:{ev['id']}:{n}"
         if it["down"] and n > 1 and e.done_today(grey):
             continue                                  # 今天已经试过这关扫不了（没打过）：不再进去等 30 秒，直接看下一关
-        if not _goto_stage(e, n):
+        if not _goto_stage(e, n, len(ev["stages"])):
             raise StepFailed(f"进不去「{ev['name']}」第 {n} 关的关卡页")
         swept, first_now, now, ok, cost = _sweep_stage(e, n, key, times)
         r["start"] = first_now if r["start"] is None else r["start"]
