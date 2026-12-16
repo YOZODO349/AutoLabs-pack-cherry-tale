@@ -2252,7 +2252,7 @@ def arrive_catalog(e: Engine) -> dict:
 
 
 def arrive_items(e: Engine) -> list[dict]:
-    """面板里排好的清单 → 能执行的条目（目录里没有的活动、超出可扫关数的关卡都丢掉）。"""
+    """可选活动只认活动 ID；隐藏的档案馆旧清单仍可指定稀有掉落关和次数。"""
     cat = arrive_catalog(e)
     areas = {a["id"]: a for a in cat.get("areas", [])}
     events = {v["id"]: v for v in cat.get("events", [])}
@@ -2265,16 +2265,17 @@ def arrive_items(e: Engine) -> list[dict]:
         if not ev or ev.get("area") not in areas:
             continue
         stages = ev.get("stages") or []
+        area = areas[ev["area"]]
+        if not stages or area.get("manual"):
+            continue
+        if area.get("pick") is not False:
+            items.append({"ev": ev, "area": area, "stage": len(stages), "times": 0, "down": True})
+            continue
         n = int(it.get("stage") or len(stages))
         if not 1 <= n <= len(stages):
             continue
-        down = bool(it.get("down", True))
-        if ev.get("kind") == "ruins":
-            # 樱境 遗迹活动（用户 2026-12-12 定的底层规则，只适用于「x之遗迹」，别的活动不是这个逻辑）：
-            # 各关掉的代币一样，不让玩家选关——永远从最高关开始，没打过 / 扫不了就自动降一关，降到能扫、把体力花掉为止。
-            n, down = len(stages), True
-        items.append({"ev": ev, "area": areas[ev["area"]], "stage": n,
-                      "times": max(0, int(it.get("times") or 0)), "down": down})
+        items.append({"ev": ev, "area": area, "stage": n,
+                      "times": max(0, int(it.get("times") or 0)), "down": bool(it.get("down", True))})
     return items
 
 
@@ -2729,6 +2730,10 @@ def _arrive_one(e: Engine, it: dict, r: dict, first: dict, quiet: bool = False) 
         if it["down"] and n > 1 and e.done_today(grey):
             continue                                  # 今天已经试过这关扫不了（没打过）：不再进去等 30 秒，直接看下一关
         if not _goto_stage(e, n, len(ev["stages"])):
+            # 只有确认仍在同一活动列表时才继续。关号不符或画面未知时不能盲点。
+            if it["down"] and has_text(e, (40, 40, 260, 140), "降临") and _event_shown(e, ev):
+                r["skipped"].append(f"{ev['name']} 关卡{n}（无法进入）")
+                continue
             raise StepFailed(f"进不去「{ev['name']}」第 {n} 关的关卡页")
         swept, first_now, now, ok, cost = _sweep_stage(e, n, key, times)
         r["start"] = first_now if r["start"] is None else r["start"]
@@ -2749,8 +2754,7 @@ def _arrive_one(e: Engine, it: dict, r: dict, first: dict, quiet: bool = False) 
 
 
 def arrive(e: Engine) -> None:
-    """按面板「计划」页排好的降临清单，从上往下扫：每条扫到体力不够（或扫满今天的次数）再轮到下一条。
-    勾了「往低关降」的，体力不够这关就降一关接着扫。本期没有的活动跳过；一条都找不到才算失败。"""
+    """从所选活动最高关开始，扫不了或体力不够就降关，仍有体力才改扫其他活动。"""
     items = arrive_items(e)
     if not items:
         raise StepFailed("降临清单是空的：去面板「计划」页选要扫的关卡")
