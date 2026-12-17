@@ -466,10 +466,50 @@ def has_text(e: Engine, roi: tuple[int, int, int, int], needle: str) -> bool:
 
 def close_congrats(e: Engine) -> bool:
     """「Congratulations / 请点击任一处」这类大奖励窗：点一下就走。"""
-    if has_text(e, (600, 900, 1400, 700), "请点击任一处"):
+    for attempt in range(3):
+        if not has_text(e, (600, 900, 1400, 700), "请点击任一处"):
+            return attempt > 0
         e.tap(1280, 400, "关奖励窗")
         e.sleep(1.8)
-        return True
+    if has_text(e, (600, 900, 1400, 700), "请点击任一处"):
+        raise StepFailed("奖励窗仍未关闭")
+    return True
+
+
+def _navigate(e, point, label, source, roi, titles, timeout=10):
+    """只用于无消耗的页面切换。迟到的目标页优先，未知画面只等不点。"""
+    for attempt in range(3):
+        if attempt:
+            frame = e.settled_frame()
+            text = _page_text(e, roi, frame)
+            if hit := next((title for title in titles if title in text), None):
+                return hit
+            if not source(frame):
+                return _wait_texts(e, roi, titles, timeout=timeout)
+        e.tap(*point, label)
+        if hit := _wait_texts(e, roi, titles, timeout=timeout):
+            return hit
+    return None
+
+
+def _open_text(e, source_roi, button, label, target_roi, titles, timeout, fallback=None):
+    """重试时重新定位文字，坐标备用点只允许首次使用。"""
+    for attempt in range(3):
+        if attempt:
+            frame = e.settled_frame()
+            text = e.ocr_text(target_roi, frame)
+            if any(t in text for t in titles):
+                return True
+            hit = next(((x, y) for t, x, y in e.ocr_boxes(source_roi, frame) if button in t), None)
+            if not hit:
+                return False
+            e.tap(*hit, label)
+        elif not tap_text(e, source_roi, button, label):
+            if not fallback:
+                return False
+            e.tap(*fallback, f"{label}（按坐标）")
+        if _wait_texts(e, target_roi, titles, timeout=timeout):
+            return True
     return False
 
 
@@ -626,9 +666,18 @@ def _on_ticket_stage(e: Engine) -> bool:
 def _hero_ticket(e: Engine) -> None:
     """英雄召唤页：问号 → 讨伐「前往取得」→ 关卡页「掃蕩」一次（12 体力换 1 张单抽券，每天 1 次）。
     体力先花这里再打降临（用户 2026-11-27）；做没做看游戏里的「可取得数量 n/1」。"""
-    with e.allow_spend("召唤页顶栏的问号，和别的页面金币「+」同一个位置，不是购买"):
-        e.tap(*TICKET_HELP, "单抽券问号")
-    if not _wait_text(e, TICKET_SOURCE_ROI, "前往取得", timeout=8):
+    for attempt in range(3):
+        if attempt:
+            frame = e.settled_frame()
+            if "前往取得" in e.ocr_text(TICKET_SOURCE_ROI, frame):
+                break
+            if "召唤" not in e.ocr_text((40, 40, 620, 170), frame) or "常驻" not in e.ocr_text((300, 1180, 700, 160), frame):
+                raise StepFailed("不在常驻召唤页，停止补点问号")
+        with e.allow_spend("召唤页顶栏的问号，和别的页面金币「+」同一个位置，不是购买"):
+            e.tap(*TICKET_HELP, "单抽券问号")
+        if _wait_text(e, TICKET_SOURCE_ROI, "前往取得", timeout=8):
+            break
+    else:
         raise StepFailed("点问号后没有弹出单抽券获取途径")
     left = _ticket_left(e)
     if left == 0:
@@ -638,9 +687,14 @@ def _hero_ticket(e: Engine) -> None:
         return
     e.tap(*TICKET_GO, "讨伐「前往取得」")
     end = time.monotonic() + 15
+    retries = 0
     while not _on_ticket_stage(e):
         if time.monotonic() > end:
-            raise StepFailed("没有进到讨伐关卡页")
+            if retries >= 2 or not has_text(e, TICKET_SOURCE_ROI, "前往取得"):
+                raise StepFailed("没有进到讨伐关卡页")
+            e.tap(*TICKET_GO, "讨伐「前往取得」（再点）")
+            retries += 1
+            end = time.monotonic() + 15
         e.sleep(1)
     if _ticket_drop_left(e) == 0:
         e.note("今天的讨伐单抽券已领过", skipped=True)
@@ -654,8 +708,7 @@ def _hero_ticket(e: Engine) -> None:
     if not _wait_text(e, SWEEP_RESULT_ROI, "扫荡完成", timeout=SWEEP_RESULT_WAIT_S):
         raise StepFailed("点了掃蕩没有出现「扫荡完成」（体力不够或没点中）")
     e.sleep(0.7)
-    e.tap(*SWEEP_CLOSE, "关扫荡结果窗（不点再扫1次）")
-    e.sleep(2)
+    _dismiss_sweep(e, SWEEP_CLOSE)
     after = _ticket_stamina(e)
     e.note(f"讨伐掃蕩一次，单抽券 +1（体力 {before} → {after}）")
 
@@ -710,6 +763,8 @@ def contract(e: Engine) -> None:
             raise StepFailed("读不出契约额度")
         start, spent, misses = left, 0, 0
         while left >= 20 and misses < 3:
+            if misses and (not has_text(e, (40, 40, 400, 170), "契约") or _contract_left(e) != left):
+                raise StepFailed("无法确认契约页和抽卡额度，停止重试")
             cost = 200 if left >= 200 else 20
             e.tap(*((2144, 1132) if cost == 200 else (2147, 1018)), "抽卡十次" if cost == 200 else "抽卡")
             e.sleep(3)
@@ -722,9 +777,13 @@ def contract(e: Engine) -> None:
             if now is not None and now <= left - cost + 2:
                 spent += left - now
                 left, misses = now, 0
+            elif now != left:
+                raise StepFailed("抽卡后无法确认契约额度，不重复抽卡")
             else:
                 misses += 1
                 e.log(f"这下没抽上（额度读成 {now}，抽前 {left}），再试")
+        if misses:
+            raise StepFailed("抽卡后契约额度一直没有变化")
         e.note(f"契约额度 {start} → {left}（花了约 {spent}）" if spent else f"契约额度 {start}，不够一次抽卡",
                skipped=not spent)
 
@@ -773,10 +832,12 @@ def _banquet_side(e: Engine, side: str, want: int) -> str:
         # 选择好友面板可能弹在另一侧（左场时在右边）：左右两半分别找「一键邀请」（整条太宽会把字拆开）
         halves = [(1280, 1380, 1280, 140), (0, 1380, 1280, 140)]
         found = None
-        for _ in range(8):
+        for tick in range(8):
             found = next((h for h in halves if has_text(e, h, "一键邀请")), None)
             if found:
                 break
+            if tick in (3, 6) and "免费开动" in e.ocr_text(cfg["roi"]):
+                e.tap(*cfg["plus"], f"{cfg['name']}加好友位（再点）")
             e.sleep(1)
         if found:
             e.sleep(0.7)
@@ -790,6 +851,8 @@ def _banquet_side(e: Engine, side: str, want: int) -> str:
                     e.tap(*x_box[0], "关掉选择好友")
             e.sleep(1.5)
             text = e.ocr_text(cfg["roi"])
+            if "开动" not in text or "免费" in text:
+                raise StepFailed("未确认宴席邀请成功，先不吃")
         else:
             # 别退回去吃免费：时段内还能重跑，吃了就亏 48 体力（2026-11-26 右场就这么亏的）
             raise StepFailed(f"{cfg['name']}点了加号但没看到选择好友面板，先不吃，留着重跑")
@@ -819,9 +882,7 @@ def banquet(e: Engine) -> None:
     with e.step("left"):
         # 左栏页签会多会少（2026-12-09 周年庆多了「期间登入奖励」，宴席从第 3 格挪到第 4 格）：按字找，不按坐标点
         open_from_home(e, HOME_WELFARE, "福利", "宴席", title_roi=WELFARE_TABS_ROI)
-        if not tap_text(e, WELFARE_TABS_ROI, "宴席", "宴席页签"):
-            raise StepFailed("福利页左栏没有「宴席」")
-        if not _wait_texts(e, (400, 350, 2160, 120), ["06:10"], timeout=8):
+        if not _open_text(e, WELFARE_TABS_ROI, "宴席", "宴席页签", (400, 350, 2160, 120), ["06:10"], 8):
             raise StepFailed("没进宴席页")
         msg = _banquet_side(e, "left", want)
         e.note(msg, skipped="吃过" in msg or "还没到" in msg)
@@ -924,8 +985,7 @@ def gifts(e: Engine) -> None:
                 if not _wait_texts(e, (600, 1380, 1400, 200), ["请点击任一处"], timeout=25):
                     raise StepFailed(f"{cat}：点了领取，奖励窗一直没出现「请点击任一处」")
                 e.sleep(0.7)
-                e.tap(*LOGIN_TAP_ANY, "关奖励窗")
-                e.sleep(1.8)
+                close_congrats(e)
             e.note(f"{cat}：领了 {got} 份免费赠礼" if got else f"{cat}：今天没有可领的免费赠礼",
                    skipped=not got)
 
@@ -1023,9 +1083,8 @@ def _signin_line_ready(e: Engine) -> bool:
 def _guild_signin(e: Engine) -> str:
     """在公会主页：打开签到页 → 没签就挑格子签 → 把能领的连线奖励全领 → 返回公会主页。"""
     if not _wait_texts(e, SIGNIN_PAGE_ROI, ["尚未签到", "签到完成", "签到记录"], timeout=2):
-        if not tap_text(e, (1650, 360, 450, 160), "签到", "公会签到"):
-            e.tap(*SIGNIN_ENTRY, "公会签到（按坐标）")
-        if not _wait_texts(e, SIGNIN_PAGE_ROI, ["尚未签到", "签到完成", "签到记录"], timeout=10):
+        if not _open_text(e, (1650, 360, 450, 160), "签到", "公会签到", SIGNIN_PAGE_ROI,
+                          ["尚未签到", "签到完成", "签到记录"], 10, SIGNIN_ENTRY):
             raise StepFailed("点了公会签到，签到页没出来")
     e.sleep(1.5)
     msg = []
@@ -1039,8 +1098,11 @@ def _guild_signin(e: Engine) -> str:
             raise StepFailed("签到板上没有空格了")
         r, c = cell
         n = r * 6 + c + 1
-        e.tap(int(SIGNIN_CELL0[0] + c * SIGNIN_PITCH[0]), int(SIGNIN_CELL0[1] + r * SIGNIN_PITCH[1]), f"签到第 {n} 格")
-        if not _wait_texts(e, SIGNIN_CONFIRM_ROI, ["签到"], timeout=6):
+        point = (int(SIGNIN_CELL0[0] + c * SIGNIN_PITCH[0]), int(SIGNIN_CELL0[1] + r * SIGNIN_PITCH[1]))
+        if not _navigate(e, point, f"签到第 {n} 格",
+                         lambda f: _signin_board(e, f) == board and
+                         any(w in e.ocr_text(SIGNIN_PAGE_ROI, f) for w in ("尚未签到", "Chance")),
+                         SIGNIN_CONFIRM_ROI, ["签到"], 6):
             raise StepFailed(f"点了第 {n} 格，没弹「是否要进行签到」")
         e.sleep(0.7)
         e.tap(*SIGNIN_OK, "确认签到")
@@ -1095,14 +1157,11 @@ def _guild_signin(e: Engine) -> str:
 
 def _guild_hall(e: Engine) -> None:
     """点「公会大厅」，等大厅自己的字（贡献奖励 / 初级捐献）出现才算进去；粉色加载动画可能放好几秒。"""
-    for _ in range(3):
-        _guild_signin_close(e)      # 签到页盖在上面时按坐标点大厅会点到签到格子
-        if not tap_text(e, (1200, 430, 900, 240), "大厅", "公会大厅"):
-            e.tap(1511, 541, "公会大厅")
-        if _wait_texts(e, (300, 860, 2100, 260), ["贡献", "初级", "捐献"], timeout=15):
-            e.sleep(1)
-            return
-    raise StepFailed("点了公会大厅，一直没进去")
+    _guild_signin_close(e)
+    if not _open_text(e, (1200, 430, 900, 240), "大厅", "公会大厅", (300, 860, 2100, 260),
+                      ["贡献", "初级", "捐献"], 15, (1511, 541)):
+        raise StepFailed("点了公会大厅，一直没进去")
+    e.sleep(1)
 
 
 GUILD_MINE_ROI = (1450, 620, 600, 260)       # 公会主页「公会挖矿」水晶旁的字（大厅里这块是公告，没有「挖」）
@@ -1113,11 +1172,14 @@ def _guild_mining(e: Engine, from_hall: bool) -> None:
     樱境 2026-12-08 22:40：贡献奖励窗没关掉，返回只关了窗、还在大厅，按坐标点「挖矿」点了个空，
     没进挖矿页就记成「一键领取不在（没有可领的）」。"""
     for i in range(3):
-        if from_hall or i:
-            if not has_text(e, GUILD_MINE_ROI, "挖"):
-                e.dev.back()
-                e.sleep(2.5)
+        if i and has_text(e, MINE_COUNT_ROI, "可执行"):
+            return
+        if not i and from_hall and not has_text(e, GUILD_MINE_ROI, "挖"):
+            e.dev.back()
+            e.sleep(2.5)
         if not tap_text(e, GUILD_MINE_ROI, "挖", "公会挖矿"):
+            if i:
+                break
             e.tap(1749, 700, "公会挖矿（按坐标）")
         if _wait_texts(e, MINE_COUNT_ROI, ["可执行"], timeout=10):
             e.sleep(1)
@@ -1183,9 +1245,8 @@ def _close_contribution(e: Engine) -> None:
 
 def _contribution_reward(e: Engine) -> str:
     """贡献奖励：点今日贡献值够得着的最高档宝箱，前面的会一起领掉（实测 1950 点 1000 档一次领完 4 个）。"""
-    if not tap_text(e, (300, 900, 420, 200), "贡献奖励", "贡献奖励"):
-        e.tap(*REWARD_ENTRY, "贡献奖励（按坐标）")
-    if not _wait_texts(e, (700, 430, 1200, 300), ["贡献值", "贡献奖励"], timeout=15):
+    if not _open_text(e, (300, 900, 420, 200), "贡献奖励", "贡献奖励", (700, 430, 1200, 300),
+                      ["贡献值", "贡献奖励"], 15, REWARD_ENTRY):
         raise StepFailed("贡献奖励窗没打开")
     e.sleep(1)
     value = _first_int(e, REWARD_VALUE_ROI, fallback=-1)
@@ -1212,10 +1273,10 @@ MINE_LIST = (1270, 340, 910, 1030)          # 团队列表里角色格子那一�
 
 
 def _mine_tab(e: Engine, name: str) -> None:
-    if not tap_text(e, (1100 if name == "个人" else 1800, 230, 500, 130), "人" if name == "个人" else "团",
-                    f"{name}页签"):
-        e.tap(*MINE_TAB[name], f"{name}页签（按坐标）")
-    e.sleep(2)
+    roi = (1100 if name == "个人" else 1800, 230, 500, 130)
+    if not _open_text(e, roi, "人" if name == "个人" else "团", f"{name}页签",
+                      MINE_COUNT_ROI, [name], 5, MINE_TAB[name]):
+        raise StepFailed(f"未确认切到{name}挖矿")
 
 
 def _mine_left(e: Engine, kind: str) -> int | None:
@@ -1400,18 +1461,22 @@ def _personal_mining(e: Engine) -> str:
     left = _mine_left(e, "个人")
     if left == 0:
         return "个人挖矿今天已经上满了（可执行个人数量 0）"
-    if not tap_text(e, (1400, 1400, 700, 160), "一键挖矿", "一键挖矿"):
-        return "一键挖矿按钮不在（可能已挖过）"
-    e.sleep(4)
-    now = _mine_left(e, "个人")
-    for _ in range(6):              # 2026-12-05 05:30：4 秒时还是 8，故障图里（再过 1 秒）已经是 0
-        if left is None or now is None or now < left:
-            break
-        e.sleep(2)
-        now = _mine_left(e, "个人")
-    if left is not None and now is not None and now >= left:
-        raise StepFailed(f"点了一键挖矿，可执行个人数量没变（{left}）")
-    return f"公会个人挖矿已上阵（可执行个人数量 {left} → {now}）"
+    if left is None:
+        raise StepFailed("读不出可执行个人数量")
+    for attempt in range(3):
+        if not tap_text(e, (1400, 1400, 700, 160), "一键挖矿", "一键挖矿"):
+            raise StepFailed("还有可执行个人数量，但没找到一键挖矿按钮")
+        # 数量有时延迟十几秒才刷新；读数不确定时绝不补点。
+        e.sleep(4)
+        for tick in range(7):
+            if tick:
+                e.sleep(2)
+            now = _mine_left(e, "个人")
+            if now is not None and now < left:
+                return f"公会个人挖矿已上阵（可执行个人数量 {left} → {now}）"
+        if now != left:
+            raise StepFailed("挖矿后无法确认可执行个人数量")
+    raise StepFailed(f"点了一键挖矿，可执行个人数量没变（{left}）")
 
 
 def guild(e: Engine) -> None:
@@ -1521,16 +1586,29 @@ ARENA_FIGHT_LIMIT_S = 150                  # 一场竞技场最多等多久出�
 ARENA_LEFT_ROI = (700, 1420, 900, 120)      # 竞技场列表页底部「今日可挑战次数 5/5」
 
 
-def _wait_arena_list(e: Engine, timeout: float = 40) -> None:
+def _open_arena_list(e: Engine) -> None:
+    e.tap(1332, 652, "竞技场")
+    e.sleep(4)
+    _wait_arena_list(e, entering=True)
+
+
+def _wait_arena_list(e: Engine, timeout: float = 40, entering: bool = False) -> None:
     """樱境 2026-12-01 03:04：点进竞技场后粉色加载动画转了好几秒，次数读不到被当成 0，记了「今天没有次数」一场没打。
     等加载完、左上积分读得出来才算进了列表页。"""
     end = time.monotonic() + timeout
+    retry_at = end - timeout + 10
+    retries = 0
     while True:
-        e.settled_frame()
+        frame = e.settled_frame()
         if _arena_points(e) is not None:
             return
         if time.monotonic() > end:
             raise StepFailed(f"点了竞技场，{timeout:.0f} 秒还没进到列表页（读不到积分）")
+        if entering and retries < 2 and time.monotonic() >= retry_at:
+            if _glory_season(e, frame) and "结算中" not in e.ocr_text(ARENA_SETTLE_ROI, frame):
+                e.tap(1332, 652, "竞技场（再点）")
+            retries += 1
+            retry_at = time.monotonic() + 10
         e.sleep(1.5)
 
 
@@ -1592,9 +1670,7 @@ def arena(e: Engine) -> None:
         if has_text(e, ARENA_SETTLE_ROI, "结算中"):
             m = re.search(r"\d+:\d+:\d+", e.ocr_text(ARENA_SETTLE_ROI))
             raise StepFailed(f"竞技场排名结算中，还没开放{f'（开启倒数 {m.group(0)}）' if m else ''}")
-        e.tap(1332, 652, "竞技场")
-        e.sleep(4)
-        _wait_arena_list(e)
+        _open_arena_list(e)
         e.shot_here("arena", "before")         # 每轮前后截图：动手前当场截名次 / 积分（选项没勾就什么都不做）
 
     if e.wants("fights"):
@@ -1685,7 +1761,9 @@ def _arena_reward(e: Engine) -> None:
         # 樱境 2026-11-28：点文字标签有时窗口没开（宝箱上明明有红点却记成「没有可领的」），
         # 改成点宝箱图标，等窗口里「今日胜场」出来再找「一键领取」。
         opened = False
-        for _ in range(2):
+        for attempt in range(3):
+            if attempt and _arena_points(e) is None:
+                break
             e.tap(*ARENA_REWARD_ICON, "每日奖励")
             for _ in range(4):
                 e.sleep(2)
@@ -1900,9 +1978,9 @@ def _enter_adventure(e: Engine) -> None:
 
 
 def _adv_chest(e: Engine) -> str:
-    e.tap(*ADV_CHEST, "辉煌航迹的宝箱")
     # 2026-12-10 22:46：网络慢时窗口 3 秒后才弹出来，当成「没打开」走了，窗口挂着挡住后面回主页
-    if not _wait_texts(e, COLLECT_TITLE_ROI, ["搜集物资"], timeout=10):
+    if not _navigate(e, ADV_CHEST, "辉煌航迹的宝箱", lambda f: "冒险" in e.ocr_text((40, 40, 420, 170), f),
+                     COLLECT_TITLE_ROI, ["搜集物资"]):
         return "宝箱没打开（可能为空）"
     e.sleep(1)
     if not tap_text(e, (1150, 1050, 500, 220), "领取", "搜集物资·领取"):
@@ -1913,25 +1991,15 @@ def _adv_chest(e: Engine) -> str:
     return "宝箱已领"
 
 
-def _tap_until(e: Engine, point: tuple[int, int], label: str,
-               roi: tuple[int, int, int, int], needle: str, tries: int = 3) -> bool:
-    """连点几次直到目标页出现；奖励弹窗刚关掉时第一下经常被吃掉。"""
-    for _ in range(tries):
-        e.tap(point[0], point[1], label)
-        e.sleep(5)
-        if has_text(e, roi, needle):
-            return True
-    return False
+def _adventure_page(e, point, source, target):
+    roi = (40, 40, 520, 170)
+    return _navigate(e, point, target, lambda f: source in e.ocr_text(roi, f), roi, [target], 5)
 
 
 def _adv_trial(e: Engine) -> str:
-    if not _tap_until(e, ADV_GLORY, "辉煌航迹", (40, 40, 520, 170), "辉煌航迹"):
+    if not _adventure_page(e, ADV_GLORY, "冒险", "辉煌航迹"):
         raise StepFailed("点了辉煌航迹，但没进去")
-    e.tap(*TRIAL_ISLAND, "初始试炼")
-    e.sleep(5)
-    if not has_text(e, (40, 40, 520, 170), "初始试炼"):
-        _tap_until(e, TRIAL_ISLAND, "初始试炼", (40, 40, 520, 170), "初始试炼")
-    if not has_text(e, (40, 40, 520, 170), "初始试炼"):
+    if not _adventure_page(e, TRIAL_ISLAND, "辉煌航迹", "初始试炼"):
         raise StepFailed("没打开初始试炼的关卡列表")
     if not tap_text(e, (1850, 1000, 520, 200), "战斗准备", "战斗准备"):
         return "初始试炼没有「战斗准备」按钮"
@@ -2074,7 +2142,9 @@ def _mat_pick_cat(e: Engine, cat: str) -> None:
     if _mat_cat_on(e, cat):
         return
     name, words = MAT_CATS[cat]
-    for _ in range(3):
+    for attempt in range(3):
+        if attempt and not any(_mat_cat_on(e, key) for key in MAT_CATS):
+            raise StepFailed("不在素材关卡列表，停止切换大类")
         e.tap(*MAT_CAT_MENU, "素材关卡大类")
         e.sleep(2)
         if not tap_text(e, MAT_CAT_MENU_ROI, words[0], name):
@@ -2093,7 +2163,9 @@ def _mat_pick_type(e: Engine) -> None:
     _mat_pick_cat(e, cat)
     if _mat_type_on(e, kind):
         return
-    for _ in range(3):
+    for attempt in range(3):
+        if attempt and not _mat_cat_on(e, cat):
+            raise StepFailed("不在所选素材大类，停止切换类型")
         e.tap(MAT_TYPE_X, y, "素材关卡类型")
         e.sleep(6)                      # 切类型有约 5 秒载入
         if _mat_type_on(e, kind):
@@ -2115,9 +2187,12 @@ def _mat_open_stage(e: Engine) -> bool:
     """点开要扫的那一关的详情页。角色素材＝第 4 档；元素试炼＝面板选的第几关（element_stage）。"""
     kind = _mat_kind(e)
     if MAT_TYPES[kind][0] != "elem":
-        e.tap(*MAT_SWORD, "第 4 档的宝剑")
-        e.sleep(4)
-        return has_text(e, (60, 40, 520, 170), "关卡")
+        for _ in range(3):
+            e.tap(*MAT_SWORD, "第 4 档的宝剑")
+            e.sleep(4)
+            if not _mat_cat_on(e, "char"):
+                return has_text(e, (60, 40, 520, 170), "关卡")
+        return False
     stage = _elem_stage(e)
     if stage == 6:
         e.dev.swipe(1800, 1100, 1800, 600, 500)
@@ -2126,10 +2201,13 @@ def _mat_open_stage(e: Engine) -> bool:
         e.dev.swipe(1800, 700, 1800, 1150, 500)     # 列表可能停在底部（游戏记着），先拉回顶上
         y = ELEM_ROWS_TOP[stage - 1]
     e.sleep(1.5)
-    e.tap(ELEM_SWORD_X, y, f"元素试炼第 {stage} 关的宝剑")
-    e.sleep(4)
-    if _elem_detail_ok(e, kind, stage):
-        return True
+    for _ in range(3):
+        e.tap(ELEM_SWORD_X, y, f"元素试炼第 {stage} 关的宝剑")
+        e.sleep(4)
+        if _elem_detail_ok(e, kind, stage):
+            return True
+        if not _mat_cat_on(e, "elem") or not _mat_type_on(e, kind):
+            break
     if not _mat_cat_on(e, "elem"):      # 进了别的关：退回列表，不扫
         e.tap(*MAT_BACK, "返回素材关卡")
         e.sleep(3)
@@ -2137,7 +2215,7 @@ def _mat_open_stage(e: Engine) -> bool:
 
 
 def _adv_material(e: Engine) -> str:
-    if not _tap_until(e, ADV_MATERIAL, "素材关卡", (40, 40, 520, 170), "素材关卡"):
+    if not _adventure_page(e, ADV_MATERIAL, "冒险", "素材关卡"):
         raise StepFailed("点了素材关卡，但没进去")
     left = _first_int(e, (900, 330, 760, 90))
     if left <= 0:
@@ -2156,13 +2234,13 @@ def _adv_material(e: Engine) -> str:
     e.sleep(3)
     for _ in range(10):
         # 2026-12-09：结果窗多了「额外获得」，滚完才出「扫荡完成」和按钮；等它出来再找「再扫」，不然滚到一半就当成扫完了
-        _wait_texts(e, SWEEP_RESULT_ROI, ["扫荡完成", "不足"], timeout=SWEEP_RESULT_WAIT_S)
+        if not _wait_texts(e, SWEEP_RESULT_ROI, ["扫荡完成", "不足"], timeout=SWEEP_RESULT_WAIT_S):
+            raise StepFailed("无法确认素材扫荡结果，不重复扫荡")
         if not tap_text(e, (1050, 1110, 500, 130), "再扫", "再扫5次"):
             break
         e.sleep(2.5)
     ran_out = has_text(e, (700, 850, 1200, 240), "剩余次数不足")
-    e.tap(*MAT_CLOSE, "关掉扫荡结果")
-    e.sleep(2)
+    _dismiss_sweep(e, MAT_CLOSE)
     e.tap(*MAT_BACK, "返回冒险页")
     e.sleep(3)
     return "素材关卡扫荡到次数用完" if ran_out else "素材关卡扫荡完成"
@@ -2286,11 +2364,8 @@ def _open_area(e: Engine, area: dict) -> bool:
     open_from_home(e, ARRIVE_HOME, "降临", "降临", title_roi=(40, 40, 460, 170))
     # 游戏记得上次停在哪个页签，先等页面出来（任一分类名出现），再切到要的那个（2026-12-03）
     # 樱境 2026-12-11 22:46 / 23:11：网差，点卡后弹断线窗，点确认后还停在大厅，旧代码不再点卡，等满 25 秒记失败。现在没进去就再点卡。
-    for _ in range(3):
-        e.tap(*card, f"大厅「{title}」卡")
-        if _wait_texts(e, ARRIVE_LIST_ROI, ARRIVE_TABS, timeout=15):
-            break
-    else:
+    if not _navigate(e, card, f"大厅「{title}」卡", lambda f: "降临" in e.ocr_text((40, 40, 460, 170), f),
+                     ARRIVE_LIST_ROI, ARRIVE_TABS, 15):
         raise StepFailed(f"「{title}」页没有出来")
     tab = area["tab"]
     if has_text(e, ARRIVE_LIST_ROI, tab):
@@ -2507,12 +2582,22 @@ def _sweep_result(e: Engine) -> tuple[int, bool] | None:
     return int(m.group(1)), "不足" in text
 
 
+def _dismiss_sweep(e, point):
+    for _ in range(3):
+        e.tap(*point, "关掉扫荡结果")
+        e.sleep(2)
+        text = e.ocr_text(SWEEP_RESULT_ROI)
+        if "扫荡完成" not in text and "剩余次数不足" not in text:
+            return
+    raise StepFailed("扫荡结果窗仍未关闭")
+
+
 def _close_sweep(e: Engine) -> None:
-    e.tap(*SWEEP_CLOSE, "关掉扫荡结果")
-    e.sleep(1.5)
+    _dismiss_sweep(e, SWEEP_CLOSE)
     if not _on_stage_page(e):
-        e.dev.back()
-        e.sleep(1.5)
+        e.sleep(2)
+        if not _on_stage_page(e):
+            raise StepFailed("关闭扫荡结果后未回到关卡页")
 
 
 def _sweep_five(e: Engine, now: int, cost: int, cap: int | None = None) -> int | None:
@@ -2576,7 +2661,9 @@ def _sweep_stage(e: Engine, n: int, key: str, times: int) -> tuple[int, int | No
                 if not _on_stage_page(e):
                     raise StepFailed("断线后不在关卡页了")
                 continue
-            if not retried and _on_stage_page(e):
+            if after is None:
+                raise StepFailed("无法确认扫荡后的体力，不重复扫荡")
+            if not retried and after >= now and _on_stage_page(e):
                 retried = 1
                 continue
             return swept, first, last, False, cost
@@ -2613,9 +2700,18 @@ def _stamina_pick(e: Engine) -> int | None:
 
 
 def _open_stamina_dialog(e: Engine) -> tuple[int, int]:
-    with e.allow_spend("买体力"):
-        e.tap(*STAMINA_PLUS, "顶栏体力 +")
-    if not _wait_texts(e, STAMINA_DLG_ROI, ["可购买次数"], timeout=15):
+    for attempt in range(3):
+        if attempt:
+            frame = e.settled_frame()
+            if "可购买次数" in e.ocr_text(STAMINA_DLG_ROI, frame):
+                break
+            if not e.see("home", frame):
+                raise StepFailed("已离开主页，不重复点体力 +")
+        with e.allow_spend("买体力"):
+            e.tap(*STAMINA_PLUS, "顶栏体力 +")
+        if _wait_texts(e, STAMINA_DLG_ROI, ["可购买次数"], timeout=15):
+            break
+    else:
         raise StepFailed("点了顶栏体力 +，没弹出「购买体力」窗")
     got = _stamina_dialog(e)
     if not got:
@@ -2810,7 +2906,13 @@ TEAM_BTN_ROI = (2050, 1330, 500, 140)
 TEAM_TITLE_ROI = (20, 40, 400, 160)        # 左上「组队」；框太扁会只读出「组」
 
 
-def _wait_texts(e: Engine, roi: tuple[int, int, int, int], needles: list[str],
+def _page_text(e, roi, frame):
+    if isinstance(roi, list):
+        return " ".join(e.ocr_text(box, frame) for box in roi)
+    return e.ocr_text(roi, frame)
+
+
+def _wait_texts(e: Engine, roi: tuple[int, int, int, int] | list[tuple[int, int, int, int]], needles: list[str],
                 timeout: float = 15) -> str | None:
     """反复读 roi，返回第一个出现的 needle；中途断线就点确认。"""
     end = time.monotonic() + timeout
@@ -2818,7 +2920,7 @@ def _wait_texts(e: Engine, roi: tuple[int, int, int, int], needles: list[str],
         t = time.monotonic()
         frame = e.settled_frame()
         end += time.monotonic() - t          # 粉色加载动画放着的时间不算（网络卡，等它好）
-        text = e.ocr_text(roi, frame)
+        text = _page_text(e, roi, frame)
         for n in needles:
             if n in text:
                 return n
@@ -2899,7 +3001,9 @@ def _glory_new_season(e: Engine, s: dict) -> None:
         e.turn_on_item(GLORY_ITEM, f"荣耀之巅 {s['season']} 开赛了".strip())
 
 
-GLORY_ENTER_ROI = (0, 960, 1700, 580)       # 左边「今日可挑战次数」+ 新赛季段位窗底部「点选任一处继续」
+# 大厅卡片也有「今日可挑战次数」，只看内页次数行和新赛季提示，避开两者之间的大厅文字。
+GLORY_CONTINUE_ROI = (600, 1380, 1400, 200)
+GLORY_ENTER_ROI = [GLORY_LEFT_ROIS[0], GLORY_CONTINUE_ROI]
 
 
 def _enter_glory(e: Engine) -> None:
@@ -2907,14 +3011,14 @@ def _enter_glory(e: Engine) -> None:
     s = _note_glory_season(e)
     if s and not s["open"]:
         raise GloryClosed(f"荣耀之巅休赛中（{s['season']} 开赛倒数 {s['left'] or '没读出来'}），卡片锁着进不去，开赛后照常打")
-    e.tap(*GLORY_CARD, "荣耀之巅")
     # 新赛季第一次进来先弹「新赛季，荣耀启程 / 当前段位 / 点选任一处继续」（2026-12-09 S20 开赛），不点就一直盖着
-    hit = _wait_texts(e, GLORY_ENTER_ROI, ["今日可挑战次数", "任一处继续"], timeout=15)
+    hit = _navigate(e, GLORY_CARD, "荣耀之巅", lambda f: (_glory_season(e, f) or {}).get("open"),
+                    GLORY_ENTER_ROI, ["今日可挑战次数", "任一处继续"], 15)
     if hit == "任一处继续":
         e.sleep(0.7)
-        e.tap(*LOGIN_TAP_ANY, "关新赛季段位窗")
-        e.sleep(2)
-        hit = _wait_texts(e, GLORY_ENTER_ROI, ["今日可挑战次数"], timeout=15)
+        hit = _navigate(e, LOGIN_TAP_ANY, "关新赛季段位窗",
+                        lambda f: "任一处继续" in e.ocr_text(GLORY_CONTINUE_ROI, f),
+                        GLORY_ENTER_ROI, ["今日可挑战次数"], 15)
     if hit != "今日可挑战次数":
         raise StepFailed("没进荣耀之巅页")
 
@@ -2945,11 +3049,20 @@ def _glory_fight(e: Engine) -> None:
         e.sleep(1.5)
     else:
         raise StepFailed("点了几次「下一队」也没变成「开始配对」")
-    if not _wait_texts(e, (600, 1380, 1400, 200), ["点选任一处继续"], timeout=150):
+    rank_hint = (600, 1380, 1400, 200)
+    if not _wait_texts(e, rank_hint, ["点选任一处继续"], timeout=150):
         raise StepFailed("等不到段位画面")
-    e.sleep(1)
-    e.tap(1280, 400, "点任一处继续")
-    if not _wait_texts(e, (900, 300, 760, 160), ["积分结算"], timeout=10):
+    settle = (900, 300, 760, 160)
+    for attempt in range(3):
+        e.sleep(1)
+        frame = e.settled_frame()
+        if attempt and "积分结算" in e.ocr_text(settle, frame):
+            break
+        if "点选任一处继续" in e.ocr_text(rank_hint, frame):
+            e.tap(1280, 400, "点任一处继续")
+        if _wait_texts(e, settle, ["积分结算"], timeout=10):
+            break
+    else:
         raise StepFailed("没到积分结算")
     e.sleep(0.7)
     e.tap(*SETTLE_BACK, "结算返回")
@@ -2967,12 +3080,12 @@ def _glory_fight(e: Engine) -> None:
 
 def _glory_chest(e: Engine) -> bool:
     """奖励窗会晚好几秒才弹（2026-11-27 05:01 过了 6 秒才出来，盖住了次数）。"""
-    e.tap(*GLORY_CHEST, "荣耀之巅宝箱")
-    got = bool(_wait_texts(e, (600, 1380, 1400, 200), ["请点击任一处"], timeout=10))
+    got = bool(_navigate(e, GLORY_CHEST, "荣耀之巅宝箱",
+                         lambda f: "今日可挑战次数" in e.ocr_text(GLORY_LEFT_ROIS[0], f),
+                         (600, 1380, 1400, 200), ["请点击任一处"]))
     if got:
         e.sleep(1)
-        e.tap(*LOGIN_TAP_ANY, "关奖励窗")
-        e.sleep(1.8)
+        close_congrats(e)
     return got
 
 
@@ -3003,10 +3116,18 @@ def _buy_tries(e: Engine, plus: tuple[int, int], ok: tuple[int, int], cancel: tu
     """荣耀之巅 / 竞技场：点黄色 + 弹「购买挑战次数」窗，一次买 1 次；已买几次看窗里「本日可购买次数 剩/总」，
     所以重跑不会多买。返回这次买了几次。"""
     bought_now = 0
+    previous_left = None
     for _ in range(want + 1):
         # 樱境 2026-12-01 03:10：网络慢时购买窗 6 秒后才弹（故障图里窗已经开着），等到 15 秒
         # 樱境 2026-12-11 09:17：点 + 时正好弹断线窗，点掉确认后页面重载、购买窗没出来 → 再点一次 +
-        for _ in range(3):
+        for attempt in range(3):
+            if attempt or previous_left is not None:
+                frame = e.settled_frame()
+                if "购买" in e.ocr_text(BUY_TRIES_ROI, frame):
+                    break
+                roi = ARENA_LEFT_ROI if plus == ARENA_PLUS else GLORY_LEFT_ROIS[0]
+                if "可挑战次数" not in e.ocr_text(roi, frame):
+                    raise StepFailed("无法确认挑战页，不重复点买次数 +")
             with e.allow_spend("买挑战次数"):
                 e.tap(*plus, "买次数 +")
             if _wait_texts(e, BUY_TRIES_ROI, ["购买"], timeout=15):
@@ -3020,6 +3141,8 @@ def _buy_tries(e: Engine, plus: tuple[int, int], ok: tuple[int, int], cancel: tu
             e.tap(*cancel, "取消购买")
             raise StepFailed(f"购买窗读不出已买次数：{text[:60]}")
         left, total = int(m.group(1)), int(m.group(2))
+        if previous_left is not None and left != previous_left - 1:
+            raise StepFailed("无法确认上一次购买成功，不重复购买")
         bought = total - left
         if bought >= want or left <= 0:
             e.tap(*cancel, "取消购买（今天已买够）" if bought >= want else "取消购买（今天买不了了）")
@@ -3031,6 +3154,7 @@ def _buy_tries(e: Engine, plus: tuple[int, int], ok: tuple[int, int], cancel: tu
             e.sleep(2.5)
             close_congrats(e)
         bought_now += 1
+        previous_left = left
     return bought_now
 
 
@@ -3191,9 +3315,7 @@ def _shot_arena(e: Engine):
     open_from_home(e, GLORY_ARENA, "竞技", "竞技", title_roi=(40, 40, 400, 170))
     if has_text(e, ARENA_SETTLE_ROI, "结算中"):
         raise StepFailed("竞技场排名结算中")
-    e.tap(1332, 652, "竞技场")
-    e.sleep(4)
-    _wait_arena_list(e)
+    _open_arena_list(e)
 
 
 # segs：会改动它的段；here：这几段自己走到那页时当场截（e.shot_here），不用跑完再专门开页面（用户 2026-12-04）
