@@ -2530,28 +2530,44 @@ def _on_stage_page(e: Engine) -> bool:
     return has_text(e, (40, 40, 260, 140), "关卡") and has_text(e, STAGE_ROI, "扫荡五次")
 
 
-def _goto_stage(e: Engine, n: int, total: int) -> bool:
+def _goto_stage(e: Engine, n: int, ev: dict) -> bool:
     """从通关奖励列表两端定位，进入后核对关号，绝不在详情页盲点翻页。"""
+    total = len(ev["stages"])
     y = STAGE_Y1 + STAGE_DY * (n - 1)
-    if total > 5:
-        start, end = (1300, 460) if n > 5 else (460, 1300)
-        e.dev.swipe(2000, start, 2000, end, 500)
-        e.sleep(2)
-        if n > 5:
-            y = STAGE_LAST_Y - STAGE_DY * (total - n)
+    if n > 5:
+        y = STAGE_LAST_Y - STAGE_DY * (total - n)
+    header = (40, 40, 260, 140)
+    list_title = "记忆档案" if ev["area"].startswith("m_") else "降临"
     for attempt in range(3):
-        # 末行和详情页单扫按钮重叠。只有仍在降临列表时才可重试。
-        if attempt and not has_text(e, (40, 40, 260, 140), "降临"):
+        # 末行和详情页单扫按钮重叠，返回失败或活动变了都不能再滑、再点。
+        if attempt and not (has_text(e, header, list_title) and _event_shown(e, ev)):
             return False
+        if total > 5:
+            start, end = (1300, 460) if n > 5 else (460, 1300)
+            e.dev.swipe(2000, start, 2000, end, 500)
+            e.sleep(2)
+            if attempt and not has_text(e, header, list_title):
+                return False
         e.tap(STAGE_X, y, f"第 {n} 个关卡")
         t0 = time.monotonic()
         while time.monotonic() - t0 < 8:
             e.sleep(1)
-            if has_text(e, (40, 40, 260, 140), "关卡"):
-                title = e.ocr_text(STAGE_TITLE_ROI)
-                number = re.search(r"关卡\s*(\d+)", title)
-                if number:
-                    return int(number.group(1)) == n
+            if not has_text(e, header, "关卡"):
+                continue
+            number = re.search(r"关卡\s*(\d+)", e.ocr_text(STAGE_TITLE_ROI))
+            if not number:
+                continue
+            actual = int(number.group(1))
+            if actual == n:
+                return True
+            # 列表没滑到位不等于目标关不可扫，退回重选，不能直接降关。
+            mismatch = f"「{ev['name']}」要进第 {n} 关，实际打开第 {actual} 关"
+            if total <= 5 or attempt == 2:
+                raise StepFailed(f"{mismatch}，未扫荡")
+            e.log(f"{mismatch}，返回列表重新定位", "warn")
+            e.dev.back()
+            e.sleep(2.5)
+            break
     return False
 
 
@@ -2695,8 +2711,15 @@ def _stamina_dialog(e: Engine) -> tuple[int, int] | None:
 
 def _stamina_pick(e: Engine) -> int | None:
     """滑条下「n / 10」里的 n（这次要买几次）：左边那个数。"""
-    nums = sorted((x, text) for text, x, _y in e.ocr_boxes(STAMINA_PICK_ROI) if text.strip().isdigit())
-    return int(nums[0][1]) if len(nums) >= 2 else None
+    frame = e.settled_frame()
+    # 1280×800 下窄框可能漏掉细的「1」。只在同一帧扩大上下范围复核，左边可能连着斜线。
+    for roi in (STAMINA_PICK_ROI, (1000, 980, 560, 195)):
+        boxes = [(s.strip(), x) for s, x, y in e.ocr_boxes(roi, frame) if 1060 <= y <= 1110]
+        left = [s.rstrip("/") for s, x in boxes if 1130 <= x < 1200 and re.fullmatch(r"[0-9]{1,2}/?", s)]
+        right = [s for s, x in boxes if 1220 <= x <= 1290 and re.fullmatch(r"[0-9]{1,2}", s)]
+        if len(left) == len(right) == 1:
+            return int(left[0]) if 1 <= int(left[0]) <= int(right[0]) <= 10 else None
+    return None
 
 
 def _open_stamina_dialog(e: Engine) -> tuple[int, int]:
@@ -2741,7 +2764,7 @@ def _buy_stamina(e: Engine, want: int) -> tuple[int, str]:
         if pick == need:
             break
         e.tap(*(STAMINA_MORE if pick < need else STAMINA_LESS), "调买体力次数")
-    if pick is None or pick < 1 or pick > need:
+    if pick != need:
         e.tap(*STAMINA_CLOSE, "关购买体力窗")
         raise StepFailed(f"购买体力窗里次数读成 {pick}，要买 {need} 次，没敢点购买")
     e.sleep(0.7)
@@ -2825,7 +2848,7 @@ def _arrive_one(e: Engine, it: dict, r: dict, first: dict, quiet: bool = False) 
         grey = f"arrive_grey:{ev['id']}:{n}"
         if it["down"] and n > 1 and e.done_today(grey):
             continue                                  # 今天已经试过这关扫不了（没打过）：不再进去等 30 秒，直接看下一关
-        if not _goto_stage(e, n, len(ev["stages"])):
+        if not _goto_stage(e, n, ev):
             # 只有确认仍在同一活动列表时才继续。关号不符或画面未知时不能盲点。
             if it["down"] and has_text(e, (40, 40, 260, 140), "降临") and _event_shown(e, ev):
                 r["skipped"].append(f"{ev['name']} 关卡{n}（无法进入）")
@@ -3238,7 +3261,7 @@ def collect(e: Engine) -> None:
 # ---- 每轮前后截图（选项 status_shots，用户 2026-12-04）：规则见 engine.py「每轮前后截图」 ----
 # rois：要截的框（2560x1600 坐标，几个框上下拼成一张）；open：从哪都能把画面开到那一页；只看不点任何会花东西的按钮。
 SHOT_HOME_BAR = (840, 80, 1040, 150)          # 主页顶栏：钻石 / 金币 / 体力（含「满体」倒计时）
-SHOT_CONTRACT = (960, 1300, 260, 100)         # 主页底部契约图标上的「15 / 240」
+SHOT_CONTRACT = (960, 1310, 260, 80)         # 主页底部契约图标上的「15 / 240」
 SHOT_ARRIVE_BAR = (670, 80, 1340, 130)        # 降临活动页顶栏：钻石 / 金币 / 体力 / 当期活动代币
 SHOT_ARENA_TOP = (220, 80, 2300, 390)         # 竞技场列表页：顶栏竞技币 + 左上名次 / 积分 + 每日排名奖励 / 战力 / 战绩 / 连胜
 SHOT_ARENA_LEFT = (1180, 1400, 600, 100)      # 底部「今日可挑战次数 n/5」
