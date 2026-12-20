@@ -1829,7 +1829,7 @@ def _arena_reward_rows(e: Engine, tab: str) -> int:
     return got
 
 
-CHEST_X = {9: 2016, 7: 1781, 5: 1546, 3: 1304, 1: 1073}
+CHEST_X = {1: 1073, 3: 1304, 5: 1546, 7: 1781, 9: 2016}
 CHEST_Y = 242
 
 
@@ -1875,37 +1875,53 @@ def _claim_task_column(e: Engine, label: str) -> bool:
     return tapped
 
 
-def _red_dot(e: Engine, x: int) -> bool:
-    """宝箱右上角有没有红点（未领）。实测红点区域约 40 个强红像素，没红点时 0–6 个。"""
-    frame = e.frame()
-    box = frame[198:234, x + 18:x + 50]
-    if box.size == 0:
+def _chest_badge(frame, x: int) -> bool:
+    """右上礼物角标中心在 y≈175–207。8/9 反馈图压缩后偏浅，按红色分量差识别，避开箱盖。"""
+    box = frame[135:222, x + 30:x + 67]
+    if not box.size:
         return False
-    b, g, r = box[:, :, 0].astype(int), box[:, :, 1].astype(int), box[:, :, 2].astype(int)
-    return int(((r > 190) & (g < 110) & (b < 110)).sum()) >= 20
+    b, g, r = cv2.split(box.astype(np.int16))
+    orange = (r > 160) & (r - g > 45) & (r - b > 55) & (g < 190) & (b < 170)
+    return np.count_nonzero(orange) >= 150  # 反馈图及实机图有角标 325–677，无角标最多 44
 
 
-def _claim_chests(e: Engine, progress: int, label: str) -> str:
-    """宝箱要再点一次：点当前能开的最高档，会把前面的一起领掉。"""
-    for t in (9, 7, 5, 3, 1):
-        if progress < t:
-            continue
-        if not _red_dot(e, CHEST_X[t]):
-            continue
+def _task_chests(e: Engine, expected: int | None = None) -> tuple[int, list[int]]:
+    """同一帧看进度和五档角标。领宝箱不改变进度，关窗后要等原任务栏重新出现。"""
+    for attempt in range(3):
+        if attempt:
+            e.sleep(1)
+        frame = e.settled_frame()
+        nums = e.ocr_ints((690, 275, 300, 90), frame)
+        if nums and (expected is None or nums[0] == expected):
+            return nums[0], [t for t, x in CHEST_X.items() if t <= nums[0] and _chest_badge(frame, x)]
+        if not nums and attempt == 0:
+            _close_reward(e)  # 12-10：任务奖励窗迟到，遮住了进度
+    raise StepFailed("未能确认任务进度，无法判断宝箱状态")
+
+
+def _claim_chests(e: Engine, label: str) -> str:
+    """每日先点最左边可领的一档，每周仍从最高档开始。一次领掉多档时跳过已消失的角标。"""
+    progress, pending = _task_chests(e)
+    if not progress:
+        return "任务进度为 0，没有宝箱可领"
+    claimed = False
+    tapped = set()
+    while pending:
+        t = pending[-1] if label == "每周" else pending[0]
+        if t in tapped:
+            raise StepFailed(f"{label}：{t} 点宝箱仍有领取标记")
+        tapped.add(t)
         e.tap(CHEST_X[t], CHEST_Y, f"领 {t} 点宝箱")
         e.sleep(3)
         if has_text(e, (500, 380, 900, 220), "此宝箱已领"):
             e.tap(1280, 1035, "确认（这个宝箱已经领过）")
             e.sleep(1.5)
-            continue
-        if _close_reward(e):
-            return f"宝箱已领（{t} 点档，一次领掉前面的）"
-        return "点了宝箱但没有反馈，需要人工看一眼"
-    return "没有可领的宝箱"
-
-
-def _task_progress(e: Engine) -> int:
-    return _first_int(e, (690, 275, 300, 90))
+        elif _close_reward(e):
+            claimed = True
+        else:
+            raise StepFailed(f"{label}：{t} 点宝箱奖励窗未关闭")
+        _, pending = _task_chests(e, progress)
+    return "宝箱已领" if claimed else "没有可领的宝箱"
 
 
 def _open_tasks(e: Engine) -> None:
@@ -1936,8 +1952,7 @@ def tasks(e: Engine) -> None:
             e.tap(302, 470, "每周页签")
             e.sleep(3.5)
             claimed = _claim_task_column(e, "每周")
-            prog = _task_progress(e)
-            chest = _claim_chests(e, prog, "每周") if prog >= 1 else "进度为 0"
+            chest = _claim_chests(e, "每周")
             if claimed or "宝箱已领" in chest:
                 e.note(f"每周：{'任务已领' if claimed else '任务不用领'}；{chest}")
             else:
@@ -1951,8 +1966,7 @@ def _tasks_daily(e: Engine) -> None:
     with e.step("daily"):
         _open_tasks(e)
         claimed = _claim_task_column(e, "每日")
-        prog = _task_progress(e)
-        chest = _claim_chests(e, prog, "每日") if prog >= 1 else "任务进度为 0，没有宝箱可领"
+        chest = _claim_chests(e, "每日")
         e.note(f"每日：{'任务已领' if claimed else '没有可领的任务'}；{chest}")
 
 
