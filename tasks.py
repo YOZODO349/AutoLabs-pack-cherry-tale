@@ -1280,13 +1280,28 @@ def _mine_tab(e: Engine, name: str) -> None:
 
 
 def _mine_left(e: Engine, kind: str) -> int | None:
-    """左下「可执行团队/个人数量 n/m」里的 n。"""
-    for text, _, _ in e.ocr_boxes(MINE_COUNT_ROI):
-        if kind in text:
-            m = re.search(r"(\d+)\s*/\s*(\d+)", text)
-            if m:
-                return int(m.group(1))
-    return None
+    """只认指定行唯一可信的 n/m。标签和次数可能被分到两个重叠的框。"""
+    boxes = e.ocr_boxes(MINE_COUNT_ROI)
+    labels = [(x, y) for text, x, y in boxes if kind in text]
+    if len(labels) != 1:
+        return None
+    lx, ly = labels[0]
+    other = "个人" if kind == "团队" else "团队"
+    counts = set()
+    for text, x, y in boxes:
+        # 两行中心相距约 45 像素。不要把「团队数量：8」和「8/8」拼成 88/8。
+        if abs(y - ly) > 16:
+            continue
+        if other in text:
+            return None
+        if x < lx:
+            continue
+        for left, total in re.findall(r"(\d+)\s*[/／]\s*(\d+)", text):
+            n, limit = int(left), int(total)
+            if not limit or n > limit:
+                return None
+            counts.add((n, limit))
+    return next(iter(counts))[0] if len(counts) == 1 else None
 
 
 MINE_COLS = [1342 + 142 * k for k in range(6)]   # 团队一行最多 6 格，格子中心 x（实测 11-27）
@@ -2585,11 +2600,15 @@ def _goto_stage(e: Engine, n: int, ev: dict) -> bool:
     return False
 
 
-def _stage_cost(e: Engine, n: int) -> int:
-    """只读绿色单扫按钮的价格，避免把灰按钮上的五次总价当成单价。"""
-    frame = e.settled_frame()
+def _single_sweep_green(frame) -> bool:
     b, g, r = frame[1215:1265, 1770:1960, :3].mean(axis=(0, 1))
-    if g - max(r, b) < 40:
+    return g - max(r, b) >= 40
+
+
+def _stage_cost(e: Engine, n: int) -> int:
+    """只读绿色单扫按钮的价格，五次总价仅用于复核。"""
+    frame = e.settled_frame()
+    if not _single_sweep_green(frame):
         text = e.ocr_text(STAGE_ROI, frame)
         if not any(s in text for s in ("未解锁", "前一关", "扫荡五次")):
             raise StepFailed(f"关卡{n}未显示扫荡区")
@@ -2597,6 +2616,20 @@ def _stage_cost(e: Engine, n: int) -> int:
     price = e.ocr_text((1620, 1190, 155, 104), frame).strip()
     if price.isdecimal() and int(price) > 0:
         return int(price)
+
+    # 降临切关后偶尔读不到单价。避开闪电图标，在同一帧核对关号和两个数字。
+    e.log(f"关卡{n}单次体力首次读到 {price[:12]!r}，重新识别", "warn")
+    for _ in range(2):
+        e.sleep(0.5)
+        frame = e.settled_frame()
+        number = re.search(r"关卡\s*(\d+)", e.ocr_text(STAGE_TITLE_ROI, frame))
+        if not number or int(number.group(1)) != n or not _single_sweep_green(frame):
+            raise StepFailed(f"复核关卡{n}时无法确认关号或单扫按钮，未扫荡")
+        single = e.ocr_text((1660, 1208, 110, 69), frame).strip()
+        five = e.ocr_text((1240, 1208, 130, 69), frame).strip()
+        if single.isdecimal() and five.isdecimal() and int(single) > 0 and int(single) * 5 == int(five):
+            return int(single)
+        e.log(f"关卡{n}体力复核未通过，单次 {single[:12]!r}，五次 {five[:12]!r}", "warn")
     raise StepFailed(f"读不出关卡{n}的单次体力")
 
 
