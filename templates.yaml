@@ -1,5 +1,11 @@
 # 樱境物语的模板：文件在 templates/<名字>.png，roi 是它在 2560x1600 上可能出现的位置。
 # 裁剪来源都在 recon\游戏知识-樱境物语.md 的实测记录里。
+santa_story:
+  roi: [2250, 1160, 130, 140]
+  threshold: 0.88
+santa_exit:
+  roi: [1380, 1330, 1140, 220]
+  threshold: 0.86
 home_power:
   # 主页左上名牌第二行「总战力:」这几个字（不带后面的数字），谁的号都一样。
   # 2026-12-13 换的：原来的 home_avatar 是整块名牌（昵称 + 战力数字 + 头像），只认得出这一个号，也不能公开。
@@ -17,6 +23,16 @@ title_enter:
   - 1280
   - 560
   - 240
+anniversary_close:
+  roi: [2110, 300, 160, 160]
+  threshold: 0.90
+notice_header:
+  roi: [1120, 140, 320, 150]
+  threshold: 0.85
+notice_off:
+  # 左下整行「OFF 自动关闭」，载入结束后开关会下移。ON 在同一范围最高约 0.64。
+  roi: [210, 1130, 390, 310]
+  threshold: 0.88
 net_confirm:
   roi:
   - 1060

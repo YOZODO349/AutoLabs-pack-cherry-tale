@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import cv2
@@ -146,7 +147,15 @@ def ensure_running(e: Engine) -> bool:
     e.log("游戏不在前台，启动它")
     e.dev.start_app(PACKAGE)
     e.sleep(3)
+    # 模拟器从面板切回来可能只是恢复已有的主页，这时不会再出现标题页。
+    if getattr(e.dev, "emulator", False) and e.see("home"):
+        return False
     return True
+
+
+def _at_title(e: Engine, frame) -> bool:
+    """公告下面可能是标题页，右上角是切换帐号，不能当内页点小房子。"""
+    return bool(e.see("notice_header", frame) or e.see("title_enter", frame))
 
 
 def wake_home(e: Engine, tries: int = 3) -> bool:
@@ -158,8 +167,11 @@ def wake_home(e: Engine, tries: int = 3) -> bool:
         if e.see("home"):
             return True
         e.sleep(0.6)
-        if e.see("home"):
+        frame = e.frame()
+        if e.see("home", frame):
             return True
+        if _at_title(e, frame):
+            return False
         e.tap(*BLANK, "点空白唤回界面")
         e.sleep(1.2)
     return bool(e.see("home"))
@@ -177,17 +189,44 @@ def leave_account(e: Engine, frame=None, text: str | None = None) -> bool:
     return True
 
 
+# 周年活动横幅的繁体字和简体字会混在一起，「今日不再顯示」也可能漏字。
+# 先核对右上角关闭图标，再读四个活动入口。只点关闭图标。
+_ANNIV_ROIS = [(385 + i * 450, 1142, 425, 119) for i in range(4)]
+_ANNIV_WORDS = ("特殊召唤", "幸运刮刮乐", "活动关卡", "体验关卡")
+_ANNIV_TABLE = str.maketrans("喚運樂動關體驗", "唤运乐动关体验")
+
+
+def _anniversary_x(e: Engine, frame):
+    cross = e.see("anniversary_close", frame)
+    if not cross or cross.brightness < 0.85:
+        return None
+    text = "".join(e.ocr_spots(_ANNIV_ROIS, frame).split()).translate(_ANNIV_TABLE)
+    return cross if sum(word in text for word in _ANNIV_WORDS) >= 3 else None
+
+
 def is_banner(e: Engine, frame=None, text: str | None = None) -> bool:
     """活动 banner：认得的标题，或左下有「今日不再显示」（2026-12-05 新出的「周年前夜祭」banner 标题没见过）。"""
     text = e.ocr_spots(BANNER_SPOTS, frame) if text is None else text
-    return any(t in text for t in BANNER_TEXTS) or "今日不再显示" in text
+    return (any(t in text for t in BANNER_TEXTS) or "今日不再显示" in text
+            or _anniversary_x(e, frame) is not None)
 
 
 def close_banner(e: Engine, frame=None, text: str | None = None) -> bool:
     """text：调用的人已经把 BANNER_SPOTS 那两块认过了就传进来，省得再认一遍。"""
-    if not is_banner(e, frame, text):
-        return False
-    e.tap(*BANNER_X, "关活动 banner")
+    frame = e.frame() if frame is None else frame
+    text = e.ocr_spots(BANNER_SPOTS, frame) if text is None else text
+    if any(t in text for t in BANNER_TEXTS) or "今日不再显示" in text:
+        target = BANNER_X
+    else:
+        first = _anniversary_x(e, frame)
+        if first is None:
+            return False
+        e.sleep(0.25)
+        current = _anniversary_x(e, e.frame())
+        if not current or abs(first.x - current.x) > 10 or abs(first.y - current.y) > 10:
+            return False
+        target = current.x, current.y
+    e.tap(*target, "关活动 banner")
     e.sleep(1.5)
     return True
 
@@ -227,6 +266,13 @@ def close_login_popups(e: Engine, rounds: int = 16) -> bool:
             touched = time.monotonic()
             net_ok(e)
             e.sleep(1.5)
+            continue
+        if e.see("notice_header", frame):
+            # 强制重启和断线重登也会先出现游戏公告，不能把公告正文当登录奖励或活动广告。
+            m = _wait_title(e)
+            e.tap(m.x, m.y, "标题页进入游戏")
+            touched = time.monotonic()
+            e.sleep(4)
             continue
         text = e.ocr_spots(LOGIN_SPOTS, frame)
         known = True
@@ -284,6 +330,8 @@ def _go_home(e: Engine, tries: int = 6) -> None:
         if wake_home(e, tries=1):
             return
         frame = e.frame()
+        if _at_title(e, frame):
+            raise StepFailed("停在标题页，不是内页")
         text = e.ocr_spots(HOME_SPOTS, frame)
         if "请点击任一处" in text:
             e.tap(1280, 400, "关奖励窗")
@@ -331,8 +379,11 @@ def _go_home(e: Engine, tries: int = 6) -> None:
             e.tap(2463, 1438, "退出竞技场结算")
             e.sleep(3)
             continue
-        if e.see("home"):                       # 认字的这一会儿主页已经出来了：别点小房子，主页上那个位置是信箱图标
+        frame = e.frame()
+        if e.see("home", frame):                # 认字的这一会儿主页已经出来了：别点小房子，主页上那个位置是信箱图标
             return                              # （2026-12-14 平板：关掉信箱后又点开，来回绕了三圈才靠返回键出去）
+        if _at_title(e, frame):
+            raise StepFailed("停在标题页，不是内页")
         e.tap(*HOME_HOUSE, "右上小房子回主页")
         e.sleep(2)
         if i == 2:
@@ -384,16 +435,48 @@ def res_update(e: Engine, frame=None) -> bool:
     return False
 
 
+def _notice_switch(e: Engine, frame) -> tuple[int, int] | None:
+    """只认游戏公告左下的 OFF 整行。开关在文字左边，载入完成时中心从 y≈1219 移到 y≈1382。"""
+    header = e.see("notice_header", frame)
+    if not header or header.brightness <= e.DIM:
+        return None
+    off = e.see("notice_off", frame)
+    if off and off.brightness > e.DIM:
+        return off.x - 71, off.y
+    return None
+
+
+def _handle_notice(e: Engine, taps: int) -> int:
+    """载入中只试一次，余下的机会留给加载完成后仍挡着标题的公告。"""
+    pos = _notice_switch(e, e.frame())
+    e.sleep(1)
+    if not pos or (taps and pos[1] < 1300):
+        return taps
+    frame = e.frame()
+    current = _notice_switch(e, frame)
+    if not current or abs(current[1] - pos[1]) >= 8 or e.busy(frame):
+        return taps                         # 已移位、变 ON、被遮挡或消失，放弃原来的落点
+    if taps >= 3:
+        raise StepFailed("游戏公告仍未关闭，请检查左下角的「自动关闭」开关")
+    e.tap(*current, "开启游戏公告自动关闭")
+    e.sleep(3)                              # 载入时点了可能过几秒才生效，不能连点
+    return taps + 1
+
+
 def _wait_title(e: Engine):
-    """等标题页「进入游戏」；路上的断线窗点确认，资源更新窗点立即下载（下载时间另算，最多 10 分钟）。"""
+    """等标题页；公告只开左下「自动关闭」，绝不点可能落在「切换帐号」上的 X。"""
     budget, taps = 150.0, 0
-    while True:
+    notice_taps = 0
+    while budget > 0:
+        started = time.monotonic()
         try:
-            name, m = e.wait(["title_enter", "net_confirm"], timeout=min(20, budget), what="标题页「进入游戏」")
+            name, m = e.wait(["net_confirm", "notice_header", "title_enter"],
+                             timeout=min(20, budget), what="标题页「进入游戏」")
         except StepFailed:
             budget -= 20
             # 樱境 2026-12-11 20:11：第一次点了窗没走（弹窗还在动画里），窗还在就再点，最多 5 次
-            if taps < 5 and res_update(e):
+            frame = e.frame()
+            if taps < 5 and not e.see("notice_header", frame) and res_update(e, frame):
                 taps, budget = taps + 1, 600.0
                 e.note("游戏资源有新版本，已点立即下载")
                 continue
@@ -402,8 +485,13 @@ def _wait_title(e: Engine):
             continue
         if name == "title_enter":
             return m
+        if name == "notice_header":
+            notice_taps = _handle_notice(e, notice_taps)
+            budget -= max(1, time.monotonic() - started)
+            continue
         net_ok(e)
         e.sleep(2)
+    raise StepFailed("游戏公告未消失，未看到「进入游戏」，请检查左下角的「自动关闭」开关")
 
 
 def boot(e: Engine) -> None:
@@ -420,7 +508,7 @@ def boot(e: Engine) -> None:
             recovered = False
             try:
                 # 标题页右上「切换账号」正好在小房子的位置，先认出标题页就别去点小房子
-                if fresh or e.see("title_enter"):
+                if fresh or _at_title(e, e.frame()):
                     raise StepFailed("标题页")
                 go_home(e, tries=4)
                 recovered = True
@@ -1080,6 +1168,46 @@ def _signin_line_ready(e: Engine) -> bool:
     return int(((b[..., 2] > 200) & (b[..., 2] - b[..., 1] > 70) & (b[..., 2] - b[..., 0] > 80)).sum()) >= 200
 
 
+def _signin_result(e: Engine, r: int, c: int) -> str:
+    """确认后旧 Chance 可能还在，奖励窗也可能比右下状态晚到。两次核对才允许再选格。"""
+    deadline = time.monotonic() + 40
+    previous = None
+    retries = 0
+    regions = [SIGNIN_PAGE_ROI, (930, 1380, 700, 200), SIGNIN_CONFIRM_ROI]
+    while time.monotonic() < deadline:
+        frame = e.settled_frame()
+        # 只在同一画面上判断提示与状态。奖励窗消失后要重新读签到板。
+        state = e.ocr_spots(regions, frame)
+        if "请点击任一处" in state:
+            previous = None
+            e.sleep(0.6)
+            if "请点击任一处" in e.ocr_spots(regions, e.settled_frame()):
+                e.tap(*LOGIN_TAP_ANY, "关豪华奖励窗")
+                e.sleep(1.5)
+            continue
+        if "签到完成" in state:
+            result = "done"
+        elif "Chance" in state and _signin_board(e, frame)[r][c]:
+            result = "chance"
+        else:
+            result = None
+        if result and previous == result:
+            return result
+        previous = result
+        if result:
+            e.sleep(3)
+            continue
+        if retries < 2 and "是否要进行签到" in state:
+            e.sleep(1)
+            if "是否要进行签到" in e.ocr_spots(regions, e.settled_frame()):
+                retries += 1
+                e.tap(*SIGNIN_OK, "确认签到（再点）")
+                e.sleep(2)
+                continue
+        e.sleep(0.8)
+    raise StepFailed(f"签了第 {r * 6 + c + 1} 格，未能确认签到结果，已停止选格")
+
+
 def _guild_signin(e: Engine) -> str:
     """在公会主页：打开签到页 → 没签就挑格子签 → 把能领的连线奖励全领 → 返回公会主页。"""
     if not _wait_texts(e, SIGNIN_PAGE_ROI, ["尚未签到", "签到完成", "签到记录"], timeout=2):
@@ -1099,6 +1227,8 @@ def _guild_signin(e: Engine) -> str:
         r, c = cell
         n = r * 6 + c + 1
         point = (int(SIGNIN_CELL0[0] + c * SIGNIN_PITCH[0]), int(SIGNIN_CELL0[1] + r * SIGNIN_PITCH[1]))
+        if n in signed:
+            raise StepFailed(f"第 {n} 格刚刚已签到，画面尚未更新，已停止重复选格")
         if not _navigate(e, point, f"签到第 {n} 格",
                          lambda f: _signin_board(e, f) == board and
                          any(w in e.ocr_text(SIGNIN_PAGE_ROI, f) for w in ("尚未签到", "Chance")),
@@ -1106,33 +1236,17 @@ def _guild_signin(e: Engine) -> str:
             raise StepFailed(f"点了第 {n} 格，没弹「是否要进行签到」")
         e.sleep(0.7)
         e.tap(*SIGNIN_OK, "确认签到")
-        # 豪华奖励窗有时十几秒才弹（2026-12-05 05:08 等了 8 秒没出来，接着等「签到完成」时它才盖上来）：
-        # 两样一起等，奖励窗出来就关，直到右下变成「签到完成」或「One More Chance」
-        end = time.monotonic() + 40
-        while not (has_text(e, SIGNIN_PAGE_ROI, "签到完成") or has_text(e, SIGNIN_PAGE_ROI, "Chance")):
-            if time.monotonic() > end:
-                raise StepFailed(f"签了第 {n} 格，右下没变成「签到完成」")
-            if has_text(e, SIGNIN_CONFIRM_ROI, "是否要进行签到"):   # 2026-12-06 07:16：确认那一下被吃掉，弹窗一直挂着
-                e.tap(*SIGNIN_OK, "确认签到（再点）")
-                e.sleep(2)
-                continue
-            if _wait_texts(e, (600, 1380, 1400, 200), ["请点击任一处"], timeout=3):
-                e.sleep(1.2)
-                e.tap(*LOGIN_TAP_ANY, "关豪华奖励窗")
-                e.sleep(2)
-        if _wait_texts(e, (600, 1380, 1400, 200), ["请点击任一处"], timeout=3):   # 「签到完成」先出来、奖励窗后盖上来
-            e.sleep(1.2)
-            e.tap(*LOGIN_TAP_ANY, "关豪华奖励窗")
-            e.sleep(2)
+        result = _signin_result(e, r, c)
         if not signed:
             msg.append(f"板上原有 {sum(map(sum, board))} 人")
         signed.append(n)
-        if has_text(e, SIGNIN_PAGE_ROI, "Chance"):
-            e.log(f"签第 {n} 格抽中 One More Chance，再签一次")
+        if result == "done":
+            break
+        e.log(f"签第 {n} 格抽中 One More Chance，再签一次")
     if signed:
         msg.insert(0, "签到第 " + " / ".join(map(str, signed)) + " 格" + ("（抽中 One More Chance）" if len(signed) > 1 else ""))
-        if not has_text(e, SIGNIN_PAGE_ROI, "签到完成"):
-            raise StepFailed(f"签了第 {' / '.join(map(str, signed))} 格，右下还没变成「签到完成」")
+        if result != "done":
+            raise StepFailed(f"签了第 {' / '.join(map(str, signed))} 格，未确认签到完成")
     else:
         msg.append("今天已经签过")
     got = 0
@@ -1534,6 +1648,47 @@ def guild(e: Engine) -> None:
         go_home(e)
 
 
+def _mine_claim_button(e: Engine, frame) -> tuple[int, int] | None:
+    # 个人、团队两页都有「可执行个人数量」；还要确认个人标签是高亮的。
+    if frame[265:308, 1050:1170].mean() < 160 or "个人" not in e.ocr_text(MINE_COUNT_ROI, frame):
+        raise StepFailed("未确认个人挖矿页，不点领取")
+    # 旧界面底部绿色按钮，不能把灰色「一键领取」或相邻的「一键挖矿」当作可领。
+    b, g, r = frame[1430:1460, 2305:2337].mean(axis=(0, 1))
+    if g > 205 and g - max(b, r) > 35 and "键领取" in e.ocr_text((1970, 1380, 440, 155), frame):
+        return 2185, 1446
+    rows = e.ocr_boxes((2100, 350, 345, 1010), frame)
+    for text, x, y in rows:
+        if (text == "领取" and 2220 <= x <= 2330 and 414 < y < 1316
+                and _bright_button(frame, x, y)
+                and any("已完成" in s and 76 <= y - cy <= 142 for s, _, cy in rows)):
+            return x, y
+    # 还有明显的黄色按钮却没读到文字时不能报「没有可领」。
+    strip = frame[423:1320, 2170:2220]
+    if (np.min(strip[:, :, 1:], axis=2) > 215).mean() > .045:
+        raise StepFailed("个人挖矿右侧按钮读不清，未点击")
+    return None
+
+
+def _claim_mining(e: Engine) -> bool:
+    point = _mine_claim_button(e, e.settled_frame())
+    if not point:
+        return False
+    e.tap(*point, "领取个人挖矿全部奖励")
+    # 12-25 实测公会币先增加，数秒后才出奖励窗。不要连点下一行。
+    for _ in range(12):
+        e.sleep(1.4)
+        frame = e.settled_frame()
+        text = e.ocr_spots([(790, 75, 1000, 176), (880, 1420, 800, 120)], frame)
+        if "Congratulations" in text or "请点击任一处" in text:
+            e.sleep(.7)
+            e.tap(1280, 1478, "关闭挖矿奖励")
+            e.sleep(2)
+            if _mine_claim_button(e, e.settled_frame()):
+                raise StepFailed("领完后仍有可领的个人挖矿奖励")
+            return True
+    raise StepFailed("未确认挖矿奖励弹窗，不重复领取")
+
+
 def guild_reward(e: Engine) -> None:
     """晚上那次（22:30）：领签到板的连线奖励（早上没签成的这时补签）、贡献奖励宝箱（要等会员捐够）、挖矿一键领取（挖完 2 小时后才有）。"""
     with e.step("enter"):
@@ -1556,13 +1711,10 @@ def guild_reward(e: Engine) -> None:
         with e.step("claim"):
             _guild_mining(e, from_hall=in_hall)
             _mine_tab(e, "个人")
-            if tap_text(e, (1750, 1400, 500, 160), "一键领取", "挖矿一键领取"):
-                e.sleep(3)
-                close_congrats(e)
-                _close_reward(e)
-                e.note("挖矿奖励已一键领取")
+            if _claim_mining(e):
+                e.note("个人挖矿奖励已全部领取")
             else:
-                e.note("挖矿一键领取不在（没有可领的）", skipped=True)
+                e.note("个人挖矿没有可领的奖励", skipped=True)
 
     with e.step("back"):
         go_home(e)
@@ -2834,6 +2986,176 @@ def _ended(ev: dict, now: float | None = None) -> bool:
     return bool(end) and end[0] <= (time.time() if now is None else now)
 
 
+# 樱境 2026-12-25：明月前的圣诞老人。仅玩家明确选择这一期才进实战。
+SANTA = "moon_santa"
+SANTA_LIST_HOLD = (1210, 1084)
+SANTA_TEAM_STAGE = (70, 865, 700, 100)
+SANTA_RESULT = [(100, 285, 360, 110), (1370, 375, 440, 115), (1360, 660, 420, 120)]
+
+
+def _cork_count(e: Engine, frame) -> str:
+    # 活动文案滚动时，道具提示上下会相差约 90 像素，须同时核对名称和数量。
+    text = e.ocr_text((799, 551, 730, 507), frame).replace(" ", "").replace(",", "")
+    if "木塞弹" not in text:
+        return ""
+    count = re.search(r"拥有数量[：:]?(\d+)", text)
+    return count[1] if count else ""
+
+
+def _santa_shot(e: Engine, phase: str, ev: dict) -> None:
+    """这期顶栏没有代币。按住活动页第二个掉落物取提示框，松手后再识别。"""
+    st = e._shot_run.get("arrive")
+    if not st:
+        return
+    rec = e._shot_rec(st["item"])
+    if phase == "before" and rec.get("before"):
+        return
+    if not _wait_event(e, ev, 8):
+        raise StepFailed("未确认圣诞活动，取消长按")
+    x, y = SANTA_LIST_HOLD
+    e.guard_tap(x, y, "查看木塞弹", e.settled_frame())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        press = pool.submit(e.dev.swipe, x, y, x, y, 3100)
+        e.sleep(1.65)
+        frame = e.frame()
+        press.result()
+    qty = _cork_count(e, frame)
+    token = ev["token"]
+    label = token["name"]
+    folder = e.run_dir / "status"
+    folder.mkdir(exist_ok=True)
+    filename = f"{phase}_arrive.jpg"
+    cv2.imencode(".jpg", frame[550:1100, 790:1650])[1].tofile(str(folder / filename))
+    with e.lock:
+        row = (rec.get("items") or [{}])[0]
+        rec["items"] = [{**row, "id": "token", "name": label,
+                         "icon": f"/api/art/{e.pack_dir.name}/{token['icon']}", phase: qty}]
+        rec[phase] = f"/runs/{e.run_dir.name}/status/{filename}"
+        rec[f"{phase}_at"] = datetime.now(e.GAME_TZ).strftime("%H:%M")
+        if phase == "after":
+            st["clean"] = True
+    e.log(f"{label}（{e.SHOT_PHASES[phase]}）：{qty or '未读出'}")
+    before = row.get("before")
+    if phase == "after" and before and qty:
+        e.log(f"{label} {before} → {qty}（{int(qty) - int(before):+d}）")
+    e.sleep(.5)
+
+
+def _santa_title(text: str, ev: dict, n: int) -> bool:
+    return re.sub(r"\s+", "", text) == f"{ev['name']}关卡{n}"
+
+
+def _santa_detail(e: Engine, ev: dict, n: int, frame) -> tuple[int, bool]:
+    if not _santa_title(e.ocr_text(STAGE_TITLE_ROI, frame), ev, n):
+        raise StepFailed(f"未确认「{ev['name']}」关卡{n}，不出战")
+    cost = ev["stages"][n - 1]
+    bar = e.ocr_text(STAGE_ROI, frame)
+    nums = [int(s) for s in re.findall(r"\d+", bar)]
+    stamina = _stamina(e, frame)
+    if stamina is None or "扫荡五次" not in bar or "战斗准备" not in bar or nums != [cost * 5, cost]:
+        raise StepFailed(f"关卡{n}未确认体力或战斗按钮，未出战")
+    return stamina, _single_sweep_green(frame)
+
+
+def _santa_team(e: Engine, ev: dict, n: int, frame) -> bool:
+    return ("组队" in e.ocr_text((35, 60, 390, 140), frame)
+            and _santa_title(e.ocr_text(SANTA_TEAM_STAGE, frame), ev, n)
+            and "战斗开始" in e.ocr_text((2100, 1345, 455, 140), frame)
+            and e.ocr_text((2170, 1371, 114, 85), frame).strip() == str(ev["stages"][n-1]))
+
+
+def _santa_result(e: Engine, n: int, frame) -> tuple[int, int] | None:
+    leave = e.see("santa_exit", frame)
+    if not leave or leave.brightness < .8:
+        return None
+    text = e.ocr_spots(SANTA_RESULT, frame).replace(" ", "")
+    if re.search(rf"关卡{n}(?!\d)", text) and "关卡通关" in text and "获得道具" in text:
+        return leave.x, leave.y
+    return None
+
+
+def _wait_santa_result(e: Engine, ev: dict, n: int, limit: float = 240) -> None:
+    """剧情快进和红色退出箭头只在本次战斗中有效。结算前不点重试或下一关。"""
+    end = time.monotonic() + limit
+    stories = 0
+    # 12-25 真机第一次按开始没有响应。只在仍停留于同一组队页时补点，进入剧情后禁止回点。
+    recheck = time.monotonic() + 7
+    attempts = 1
+    while time.monotonic() < end:
+        frame = e.settled_frame()
+        leave = _santa_result(e, n, frame)
+        if leave:
+            e.sleep(.8)
+            e.tap(*leave, "通关结算，退出到活动列表")
+            return
+        skip = e.see("santa_story", frame)
+        if skip and skip.brightness > .8 and stories < 4:
+            e.tap(skip.x, skip.y, "跳过圣诞关卡剧情")
+            stories += 1
+            e.sleep(2)
+        elif not stories and time.monotonic() >= recheck:
+            if not _santa_team(e, ev, n, frame):
+                recheck = end
+                continue
+            if attempts >= 3:
+                raise StepFailed("战斗开始没有响应，已停止挑战")
+            e.tap(2400, 1410, "复核组队页后再点战斗开始")
+            recheck = time.monotonic() + 7
+            attempts += 1
+        else:
+            e.sleep(1)
+    raise StepFailed(f"关卡{n}未确认胜利结算，停止连续挑战")
+
+
+def _santa_stage(e: Engine, ev: dict, n: int, key: str, times: int):
+    """入口和出口都在同一关详情页。只要单扫可用就走原来的扫荡流程。"""
+    cost = ev["stages"][n - 1]
+    first, green = _santa_detail(e, ev, n, e.settled_frame())
+    if first < cost:
+        return 0, first, first, True, cost
+    if green:
+        return _sweep_stage(e, n, key, times)
+    done, now = 0, first
+    while now >= cost and (not times or e.counts_today().get(key, 0) < times):
+        if _ended(ev):
+            raise StepFailed("圣诞活动已结束")
+        if done:
+            now, green = _santa_detail(e, ev, n, e.settled_frame())
+            if green:
+                more, _, last, ok, price = _sweep_stage(e, n, key, times)
+                return done + more, first, last, ok, price
+            if now < cost:
+                break
+        e.tap(2245, 1243, f"圣诞关卡{n} 战斗准备")
+        e.sleep(2)
+        for _ in range(12):
+            if _santa_team(e, ev, n, e.settled_frame()):
+                break
+            e.sleep(1)
+        else:
+            raise StepFailed(f"组队页未确认圣诞关卡{n}和消耗 {cost}，未开始战斗")
+        e.tap(2400, 1410, f"关卡{n} 战斗开始")
+        e.log(f"等待关卡{n}战斗结束（本关已打 {done} 次）")
+        _wait_santa_result(e, ev, n)
+        e.sleep(2)
+        for _ in range(15):
+            f = e.settled_frame()
+            if ev["name"] in e.ocr_text(ARRIVE_NAME_ROI, f) and "降临" in e.ocr_text((40, 40, 260, 140), f):
+                break
+            e.sleep(1)
+        else:
+            raise StepFailed("已结算，但没有回到圣诞活动列表")
+        if not _goto_stage(e, n, ev):
+            raise StepFailed("已结算，未回到原关卡，不再出战")
+        now, used = _stamina_after(e, now, cost, 1)
+        if used != 1:
+            raise StepFailed("战斗后体力变化未确认，不再出战")
+        done += 1
+        e.add_count(key, 1)
+        e.log(f"圣诞关卡{n} 实战通关 {done} 次，剩余体力 {now}")
+    return done, first, now, True, cost
+
+
 def arrive_fallback(e: Engine, items: list[dict]) -> list[dict]:
     """清单之外的「降级」顺序：① 有结束时间、还没结束的当期活动 ② 面板能选、没写结束时间的 ③ 记忆档案馆的往期活动。
     每条都从最高关往下降。要手动打的分类（角色体验）不扫。"""
@@ -2844,7 +3166,7 @@ def arrive_fallback(e: Engine, items: list[dict]) -> list[dict]:
     for ev in cat.get("events", []):
         area = areas.get(ev.get("area"))
         stages = ev.get("stages") or []
-        if not area or area.get("manual") or not stages or ev["id"] in used or _ended(ev):
+        if not area or area.get("manual") or not stages or ev["id"] in used or ev["id"] == SANTA or _ended(ev):
             continue
         tier = 2 if area.get("pick") is False else 0 if ev.get("until") else 1
         tiers[tier].append({"ev": ev, "area": area, "stage": len(stages), "times": 0, "down": True})
@@ -2855,6 +3177,7 @@ def _arrive_one(e: Engine, it: dict, r: dict, first: dict, quiet: bool = False) 
     """扫清单里的一条（或降级时目录里的一条）。r 是这一段共用的账本：体力、停在哪、扫了什么、跳过什么。
     quiet：降级时找不到的不往「跳过」里写（目录里十几条，写出来太长）。"""
     ev, area, top, times = it["ev"], it["area"], it["stage"], it["times"]
+    special = ev["id"] == SANTA
     costs = [c for c in ev.get("stages", []) if c]
     low = min(costs) if costs else r.get("floor")     # 一关都没量过的（记忆档案馆）按目录里最便宜的一关算
     if r["last"] is not None and low and r["last"] < low:
@@ -2889,19 +3212,31 @@ def _arrive_one(e: Engine, it: dict, r: dict, first: dict, quiet: bool = False) 
         r["here"] = ev["id"]
         _note_left(e, ev)
         if ev is first:
-            e.shot_here("arrive", "before")
+            if special:
+                _santa_shot(e, "before", ev)
+            else:
+                e.shot_here("arrive", "before")
     r["found"] = True
     for n in (range(top, 0, -1) if it["down"] else [top]):
         grey = f"arrive_grey:{ev['id']}:{n}"
-        if it["down"] and n > 1 and e.done_today(grey):
+        if special:
+            if r["last"] is not None and r["last"] < costs[n - 1]:
+                continue
+            key = f"arrive:{ev['id']}:{n}"
+        elif it["down"] and n > 1 and e.done_today(grey):
             continue                                  # 今天已经试过这关扫不了（没打过）：不再进去等 30 秒，直接看下一关
         if not _goto_stage(e, n, ev):
             # 只有确认仍在同一活动列表时才继续。关号不符或画面未知时不能盲点。
-            if it["down"] and has_text(e, (40, 40, 260, 140), "降临") and _event_shown(e, ev):
+            if it["down"] and not special and has_text(e, (40, 40, 260, 140), "降临") and _event_shown(e, ev):
                 r["skipped"].append(f"{ev['name']} 关卡{n}（无法进入）")
                 continue
             raise StepFailed(f"进不去「{ev['name']}」第 {n} 关的关卡页")
-        swept, first_now, now, ok, cost = _sweep_stage(e, n, key, times)
+        if special:
+            swept, first_now, now, ok, cost = _santa_stage(e, ev, n, key, times)
+            if not ok:
+                raise StepFailed("圣诞关卡扫荡未确认，停止操作")
+        else:
+            swept, first_now, now, ok, cost = _sweep_stage(e, n, key, times)
         r["start"] = first_now if r["start"] is None else r["start"]
         r["last"] = now if now is not None else r["last"]
         if swept:
@@ -2915,6 +3250,8 @@ def _arrive_one(e: Engine, it: dict, r: dict, first: dict, quiet: bool = False) 
         e.sleep(2.5)
         if times and e.counts_today().get(key, 0) >= times:
             break
+        if special and not _wait_event(e, ev, 12):
+            raise StepFailed("未回到圣诞活动列表，停止切关")
         if r["last"] is not None and low and r["last"] < low:
             break
 
@@ -2939,7 +3276,9 @@ def arrive(e: Engine) -> None:
         for it in items:
             _arrive_one(e, it, r, first=items[0]["ev"])
         # 分级降级（用户 2026-12-11）：选的活动结束了 / 本期没有 / 关卡都是灰的、体力还剩，就按目录往下找别的活动扫，确保体力花出去
-        extra = arrive_fallback(e, items)
+        chosen = items[0]["ev"]
+        special = chosen["id"] == SANTA and not _ended(chosen)
+        extra = [] if special else arrive_fallback(e, items)
         floor = min((c for it in extra for c in it["ev"].get("stages", []) if c), default=None)
         if extra and (r["last"] is None or (floor is not None and r["last"] >= floor)):
             got = len(r["done"])
@@ -2948,7 +3287,10 @@ def arrive(e: Engine) -> None:
             if len(r["done"]) > got:
                 r["done"][got] = "改扫 " + r["done"][got]
         if r["here"] == items[0]["ev"]["id"]:         # 扫完退回到的就是清单第一条的活动页：当场截
-            e.shot_here("arrive", "after", ready=lambda: _on_event_page(e, items[0]["ev"]))
+            if chosen["id"] == SANTA:
+                _santa_shot(e, "after", chosen)
+            else:
+                e.shot_here("arrive", "after", ready=lambda: _on_event_page(e, chosen))
         msg = f"{'、'.join(r['done']) or '没扫'}，体力 {r['start']} → {r['last']}"
         if r["skipped"]:
             msg += f"；跳过：{'、'.join(r['skipped'])}"
@@ -3377,6 +3719,9 @@ def _shot_arrive(e: Engine):
     items = arrive_items(e)
     if not items:
         raise StepFailed("降临清单是空的")
+    if items[0]["ev"]["id"] == SANTA:
+        # 这一期的顶栏只有体力，不得补截为代币。
+        raise StepFailed("未能在圣诞活动页读取木塞弹")
     if not _open_area(e, items[0]["area"]) or not _pick_event(e, items[0]["ev"]):
         raise StepFailed(f"本期没找到「{items[0]['ev']['name']}」")
 
