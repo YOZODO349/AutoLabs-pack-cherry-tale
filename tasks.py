@@ -983,12 +983,21 @@ def banquet(e: Engine) -> None:
         go_home(e)
 
 
+def icon_shown(e: Engine, label: str, near: tuple[int, int]) -> bool:
+    """主页图标下面的字在不在。节能档画面是放大一倍的，同一个框有时漏字
+    （2026-12-25 荣耀平板：「契约」就在底栏却三次都没读到）：换两种框再读，字的位置仍要在图标附近。"""
+    x, y = near
+    for dx, dy, w, h in ((200, 130, 400, 300), (400, 130, 800, 300), (200, 60, 400, 200)):
+        roi = (max(0, x - dx), max(0, y - dy), w, h)
+        if any(label in text and abs(cx - x) <= 200 for text, cx, _ in e.ocr_boxes(roi)):
+            return True
+    return False
+
+
 def home_ui_ready(e: Engine, label: str, near: tuple[int, int]) -> bool:
     """要点的图标文字在不在。不在＝主页放久了进了观赏模式：点一下屏幕正中（角色）唤醒再看。"""
-    x, y = near
-    roi = (max(0, x - 200), max(0, y - 130), 400, 300)
     for _ in range(3):
-        if has_text(e, roi, label):
+        if icon_shown(e, label, near):
             return True
         if e.see("net_confirm"):        # 2026-12-02 22:45：主页上弹断线窗，点中间点在窗里的字上，点 3 次都没用
             net_ok(e)
@@ -1000,7 +1009,7 @@ def home_ui_ready(e: Engine, label: str, near: tuple[int, int]) -> bool:
         e.sleep(1.2)
         if close_profile(e):            # 其实不在主页，点中间点开了好友资料：关掉后回主页再找
             go_home(e)
-    return has_text(e, roi, label)
+    return icon_shown(e, label, near)
 
 
 def open_from_home(e: Engine, point: tuple[int, int], label: str, title: str | list[str],
@@ -1009,16 +1018,14 @@ def open_from_home(e: Engine, point: tuple[int, int], label: str, title: str | l
     """从主页点图标进页面：先认出图标文字再点，点完认出目标页才算进去（刚回主页时第一下常被吃掉）。
     icon_text / icon_at：图标自己没字（好友、信箱）或字读不出（公會）时，改认旁边的字。"""
     if not e.see("home"):
-        x, y = icon_at or point
-        if not has_text(e, (max(0, x - 200), max(0, y - 130), 400, 300), icon_text or label):
+        if not icon_shown(e, icon_text or label, icon_at or point):
             go_home(e)              # 停在别的页里：先回主页（别在内页点屏幕中间，会点到东西）
     titles = [title] if isinstance(title, str) else title
     for attempt in range(3):
         if attempt:
             if _wait_texts(e, title_roi, titles, timeout=8):
                 return              # 上一下其实点进去了，只是页面出来得慢
-            x, y = icon_at or point
-            if not has_text(e, (max(0, x - 200), max(0, y - 130), 400, 300), icon_text or label):
+            if not icon_shown(e, icon_text or label, icon_at or point):
                 # 点过图标后图标不见了＝多半已经在别的页里，不是观赏模式：先回主页，别点屏幕中间
                 # （2026-12-05 05:07 契约页出来得慢，点中间点开了「CP补充豪华礼包」购买窗）
                 go_home(e)
@@ -1593,7 +1600,8 @@ def _personal_mining(e: Engine) -> str:
     if left is None:
         raise StepFailed("读不出可执行个人数量")
     for attempt in range(3):
-        if not tap_text(e, (1400, 1400, 700, 160), "一键挖矿", "一键挖矿"):
+        # 节能档有时把「一」和「键挖矿」分成两块（2026-12-25 荣耀平板）
+        if not tap_text(e, (1400, 1400, 700, 160), "键挖矿", "一键挖矿"):
             raise StepFailed("还有可执行个人数量，但没找到一键挖矿按钮")
         # 数量有时延迟十几秒才刷新；读数不确定时绝不补点。
         e.sleep(4)
