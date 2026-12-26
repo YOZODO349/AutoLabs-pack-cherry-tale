@@ -828,6 +828,9 @@ SWEEP_RESULT_WAIT_S = 30        # 点了扫荡后等结果窗出「扫荡完成�
 
 
 CONTRACT_LEFT_ROI = (1360, 88, 170, 74)   # 契约页顶部中间「当前额度」（不含下面的倒计时）
+# 2026-12-27：240 只是每天自己回充的上限，游戏送的点数会叠在上面（实测 330 / 530 / 564 / 1664）。
+# 1.0.12 按 240 封顶，530 点那天三次都报「读不出契约额度」。这里只拦明显不是额度的数（主页同一位置是金币数）。
+CONTRACT_LEFT_MAX = 9999
 
 
 def _contract_left(e: Engine) -> int | None:
@@ -840,7 +843,7 @@ def _contract_left(e: Engine) -> int | None:
 
 
 def contract(e: Engine) -> None:
-    """上限 240。十连模式每场最多发一次点击，连断线重做、续接也不补点。"""
+    """额度每 3 分钟 +1、回充到 240 为止，赠送的点数可以超过 240。十连模式每场最多发一次点击，连断线重做、续接也不补点。"""
     with e.step("draw"):
         if "contract" in e.attempted:
             e.note("本场已尝试十连，不重复抽卡，请在游戏内核对余额", skipped=True)
@@ -856,7 +859,7 @@ def _draw_contract(e: Engine, once: bool) -> None:
     open_from_home(e, (1082, 1480), "契约", "契约", title_roi=(40, 40, 400, 170))
     e.sleep(1.5)
     left = _contract_left(e)
-    if left is None or not 0 <= left <= 240:
+    if left is None or not 0 <= left <= CONTRACT_LEFT_MAX:
         raise StepFailed("读不出契约额度")
     if once and left < 200:
         e.note(f"契约额度 {left}，不足 200 点，保留到下场", skipped=True)
