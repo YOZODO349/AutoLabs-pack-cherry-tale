@@ -15,8 +15,8 @@ from datetime import datetime
 import cv2
 import numpy as np
 
-from gamepilot import deadlines
-from gamepilot.engine import Engine, HomeLost, StepFailed
+from gamepilot import balances, deadlines
+from gamepilot.engine import Engine, HomeLost, StepFailed, GameMaintenance
 
 PACKAGE = "com.neversoft.rpg.erolabs"
 BOOT = "boot"
@@ -840,43 +840,57 @@ def _contract_left(e: Engine) -> int | None:
 
 
 def contract(e: Engine) -> None:
-    """额度每 3 分钟 +1、上限 240：每次登录都花到不够 20。十连 200 为主，剩下单抽 20。
-    抽完要看到额度真的少了才算（动画没放完时点的那下游戏不认，2026-11-26 晚 8 下只认了 4 下）。"""
+    """上限 240。十连模式每场最多发一次点击，连断线重做、续接也不补点。"""
     with e.step("draw"):
-        # 认不出契约页就别读额度：主页同一位置是金币数
-        open_from_home(e, (1082, 1480), "契约", "契约", title_roi=(40, 40, 400, 170))
-        e.sleep(1.5)
-        left = _contract_left(e)
-        if left is None:
-            raise StepFailed("读不出契约额度")
-        start, spent, misses = left, 0, 0
-        while left >= 20 and misses < 3:
-            if misses and (not has_text(e, (40, 40, 400, 170), "契约") or _contract_left(e) != left):
-                raise StepFailed("无法确认契约页和抽卡额度，停止重试")
-            cost = 200 if left >= 200 else 20
-            e.tap(*((2144, 1132) if cost == 200 else (2147, 1018)), "抽卡十次" if cost == 200 else "抽卡")
-            e.sleep(3)
-            for _ in range(3):
-                if _wait_texts(e, (600, 900, 1400, 700), ["请点击任一处"], timeout=4):
-                    e.sleep(0.5)
-                    e.tap(1280, 400, "关碎片结算")
-                    e.sleep(1.8)
-            now = _contract_left(e)
-            if now is not None and now <= left - cost + 2:
-                spent += left - now
-                left, misses = now, 0
-            elif now != left:
-                raise StepFailed("抽卡后无法确认契约额度，不重复抽卡")
-            else:
-                misses += 1
-                e.log(f"这下没抽上（额度读成 {now}，抽前 {left}），再试")
-        if misses:
-            raise StepFailed("抽卡后契约额度一直没有变化")
-        e.note(f"契约额度 {start} → {left}（花了约 {spent}）" if spent else f"契约额度 {start}，不够一次抽卡",
-               skipped=not spent)
+        if "contract" in e.attempted:
+            e.note("本场已尝试十连，不重复抽卡，请在游戏内核对余额", skipped=True)
+        else:
+            _draw_contract(e, e.option("contract_ten_only", False))
 
     with e.step("back"):
         go_home(e)
+
+
+def _draw_contract(e: Engine, once: bool) -> None:
+    # 认不出契约页就别读额度：主页同一位置是金币数
+    open_from_home(e, (1082, 1480), "契约", "契约", title_roi=(40, 40, 400, 170))
+    e.sleep(1.5)
+    left = _contract_left(e)
+    if left is None or not 0 <= left <= 240:
+        raise StepFailed("读不出契约额度")
+    if once and left < 200:
+        e.note(f"契约额度 {left}，不足 200 点，保留到下场", skipped=True)
+        return
+    start, spent, misses = left, 0, 0
+    while left >= 20 and misses < 3:
+        if misses and (not has_text(e, (40, 40, 400, 170), "契约") or _contract_left(e) != left):
+            raise StepFailed("无法确认契约页和抽卡额度，停止重试")
+        cost = 200 if left >= 200 else 20
+        if once:
+            # 先记再点，避免点击已送达但结果回传失败时再次扣点。
+            e.mark_attempted("contract")
+        e.tap(*((2144, 1132) if cost == 200 else (2147, 1018)), "抽卡十次" if cost == 200 else "抽卡")
+        e.sleep(3)
+        for _ in range(3):
+            if _wait_texts(e, (600, 900, 1400, 700), ["请点击任一处"], timeout=4):
+                e.sleep(0.5)
+                e.tap(1280, 400, "关碎片结算")
+                e.sleep(1.8)
+        now = _contract_left(e)
+        if now is not None and now <= left - cost + 2 and (not once or now >= left - cost - 2):
+            spent += left - now
+            left, misses = now, 0
+            if once:
+                break
+        elif once or now != left:
+            raise StepFailed("抽卡后无法确认契约额度，不重复抽卡")
+        else:
+            misses += 1
+            e.log(f"这下没抽上（额度读成 {now}，抽前 {left}），再试")
+    if misses:
+        raise StepFailed("抽卡后契约额度一直没有变化")
+    e.note(f"契约额度 {start} → {left}（花了约 {spent}）" if spent else f"契约额度 {start}，不够一次抽卡",
+           skipped=not spent)
 
 
 # 宴席两场（北京时间）：在自己的时段内能花钻邀好友；过了时段只能免费吃 120。右场按左场坐标右移 1000 推算
@@ -1846,7 +1860,6 @@ def arena(e: Engine) -> None:
             m = re.search(r"\d+:\d+:\d+", e.ocr_text(ARENA_SETTLE_ROI))
             raise StepFailed(f"竞技场排名结算中，还没开放{f'（开启倒数 {m.group(0)}）' if m else ''}")
         _open_arena_list(e)
-        e.shot_here("arena", "before")         # 每轮前后截图：动手前当场截名次 / 积分（选项没勾就什么都不做）
 
     if e.wants("fights"):
         _arena_fights(e)
@@ -1854,7 +1867,6 @@ def arena(e: Engine) -> None:
         _arena_reward(e)
 
     with e.step("back"):
-        e.shot_here("arena", "after", ready=lambda: _on_arena_list(e))   # 打完、领完还停在列表页：当场截
         go_home(e)
 
 
@@ -2705,6 +2717,7 @@ def _note_other_lefts(e: Engine) -> None:
             opened = _open_area(e, area)
             if opened and _pick_event(e, ev):
                 _note_left(e, ev)
+                _event_balance(e, ev)
                 seen.add(group)
             else:
                 e.log(f"活动倒计时：本期没找到「{ev['name']}」", "warn")
@@ -3010,14 +3023,8 @@ def _cork_count(e: Engine, frame) -> str:
     return count[1] if count else ""
 
 
-def _santa_shot(e: Engine, phase: str, ev: dict) -> None:
-    """这期顶栏没有代币。按住活动页第二个掉落物取提示框，松手后再识别。"""
-    st = e._shot_run.get("arrive")
-    if not st:
-        return
-    rec = e._shot_rec(st["item"])
-    if phase == "before" and rec.get("before"):
-        return
+def _santa_count(e: Engine, ev: dict) -> str:
+    """这期顶栏只有体力，离开活动前长按一次掉落物读取拥有数量。"""
     if not _wait_event(e, ev, 8):
         raise StepFailed("未确认圣诞活动，取消长按")
     x, y = SANTA_LIST_HOLD
@@ -3027,26 +3034,8 @@ def _santa_shot(e: Engine, phase: str, ev: dict) -> None:
         e.sleep(1.65)
         frame = e.frame()
         press.result()
-    qty = _cork_count(e, frame)
-    token = ev["token"]
-    label = token["name"]
-    folder = e.run_dir / "status"
-    folder.mkdir(exist_ok=True)
-    filename = f"{phase}_arrive.jpg"
-    cv2.imencode(".jpg", frame[550:1100, 790:1650])[1].tofile(str(folder / filename))
-    with e.lock:
-        row = (rec.get("items") or [{}])[0]
-        rec["items"] = [{**row, "id": "token", "name": label,
-                         "icon": f"/api/art/{e.pack_dir.name}/{token['icon']}", phase: qty}]
-        rec[phase] = f"/runs/{e.run_dir.name}/status/{filename}"
-        rec[f"{phase}_at"] = datetime.now(e.GAME_TZ).strftime("%H:%M")
-        if phase == "after":
-            st["clean"] = True
-    e.log(f"{label}（{e.SHOT_PHASES[phase]}）：{qty or '未读出'}")
-    before = row.get("before")
-    if phase == "after" and before and qty:
-        e.log(f"{label} {before} → {qty}（{int(qty) - int(before):+d}）")
     e.sleep(.5)
+    return _cork_count(e, frame)
 
 
 def _santa_title(text: str, ev: dict, n: int) -> bool:
@@ -3186,6 +3175,7 @@ def _arrive_one(e: Engine, it: dict, r: dict, first: dict, quiet: bool = False) 
     quiet：降级时找不到的不往「跳过」里写（目录里十几条，写出来太长）。"""
     ev, area, top, times = it["ev"], it["area"], it["stage"], it["times"]
     special = ev["id"] == SANTA
+    previous = r["last"]
     costs = [c for c in ev.get("stages", []) if c]
     low = min(costs) if costs else r.get("floor")     # 一关都没量过的（记忆档案馆）按目录里最便宜的一关算
     if r["last"] is not None and low and r["last"] < low:
@@ -3219,11 +3209,6 @@ def _arrive_one(e: Engine, it: dict, r: dict, first: dict, quiet: bool = False) 
             return
         r["here"] = ev["id"]
         _note_left(e, ev)
-        if ev is first:
-            if special:
-                _santa_shot(e, "before", ev)
-            else:
-                e.shot_here("arrive", "before")
     r["found"] = True
     for n in (range(top, 0, -1) if it["down"] else [top]):
         grey = f"arrive_grey:{ev['id']}:{n}"
@@ -3262,6 +3247,8 @@ def _arrive_one(e: Engine, it: dict, r: dict, first: dict, quiet: bool = False) 
             raise StepFailed("未回到圣诞活动列表，停止切关")
         if r["last"] is not None and low and r["last"] < low:
             break
+    if r["here"] == ev["id"] and (not quiet or r["last"] != previous):
+        _event_balance(e, ev)
 
 
 def arrive(e: Engine) -> None:
@@ -3294,11 +3281,6 @@ def arrive(e: Engine) -> None:
                 _arrive_one(e, it, r, first=items[0]["ev"], quiet=True)
             if len(r["done"]) > got:
                 r["done"][got] = "改扫 " + r["done"][got]
-        if r["here"] == items[0]["ev"]["id"]:         # 扫完退回到的就是清单第一条的活动页：当场截
-            if chosen["id"] == SANTA:
-                _santa_shot(e, "after", chosen)
-            else:
-                e.shot_here("arrive", "after", ready=lambda: _on_event_page(e, chosen))
         msg = f"{'、'.join(r['done']) or '没扫'}，体力 {r['start']} → {r['last']}"
         if r["skipped"]:
             msg += f"；跳过：{'、'.join(r['skipped'])}"
@@ -3588,7 +3570,6 @@ def glory(e: Engine) -> None:
         go_home(e)
         try:
             _enter_glory(e)
-            e.shot_here("glory", "before")
         except GloryClosed as off:        # 休赛（用户 2026-12-08）：不报错，整段记跳过
             e.note(str(off), skipped=True)
             closed = True
@@ -3627,7 +3608,7 @@ def glory(e: Engine) -> None:
                 e.note("没买次数", skipped=True)
 
     with e.step("back"):
-        e.shot_here("glory", "after", ready=lambda: _on_glory_page(e))
+        _glory_balance(e)
         go_home(e)
 
 
@@ -3647,110 +3628,63 @@ def collect(e: Engine) -> None:
             except GloryClosed as off:    # 休赛：宝箱也进不去，记跳过
                 e.note(str(off), skipped=True)
             else:
-                e.shot_here("glory", "before")
                 got = _glory_chest(e)
                 e.note("荣耀之巅宝箱已领" if got else "荣耀之巅宝箱没有可领的", skipped=not got)
-                e.shot_here("glory", "after", ready=lambda: _on_glory_page(e))
+                _glory_balance(e)
     with e.step("back"):
         go_home(e)
 
 
-# ---- 每轮前后截图（选项 status_shots，用户 2026-12-04）：规则见 engine.py「每轮前后截图」 ----
-# rois：要截的框（2560x1600 坐标，几个框上下拼成一张）；open：从哪都能把画面开到那一页；只看不点任何会花东西的按钮。
-SHOT_HOME_BAR = (840, 80, 1040, 150)          # 主页顶栏：钻石 / 金币 / 体力（含「满体」倒计时）
-SHOT_CONTRACT = (960, 1310, 260, 80)         # 主页底部契约图标上的「15 / 240」
-SHOT_ARRIVE_BAR = (670, 80, 1340, 130)        # 降临活动页顶栏：钻石 / 金币 / 体力 / 当期活动代币
-SHOT_ARENA_TOP = (220, 80, 2300, 390)         # 竞技场列表页：顶栏竞技币 + 左上名次 / 积分 + 每日排名奖励 / 战力 / 战绩 / 连胜
-SHOT_ARENA_LEFT = (1180, 1400, 600, 100)      # 底部「今日可挑战次数 n/5」
-SHOT_GLORY_BAR = (840, 85, 1020, 80)          # 荣耀之巅顶栏：钻石 / 金币 / 紫色代币
-SHOT_GLORY_BANNER = (140, 200, 700, 840)      # 左侧旗帜：赛季 / 段位 / 积分 / 总排名 / 段位排名 / 今日可挑战次数
-
-# 道具前后对比只看数字（用户 2026-12-07：截图条里大片空白，改成每样道具一个小图标 +【×数量】）。
-# 每样：icon 图标框（没有图标的名次 / 积分写 None）、num 数字框（只框数字，别框进「+」「?」），text: True＝原样显示文字（段位），都是 2560x1600 坐标
-SHOT_ITEMS_HOME = [
-    {"id": "diamond", "name": "钻石", "icon": (860, 100, 55, 50), "num": (975, 95, 135, 55)},
-    {"id": "gold", "name": "金币", "icon": (1200, 100, 50, 50), "num": (1280, 95, 170, 55)},
-    {"id": "stamina", "name": "体力", "icon": (1540, 98, 50, 52), "num": (1645, 95, 145, 55)},
-    {"id": "contract", "name": "契约", "icon": (975, 1310, 60, 80), "num": (1028, 1338, 185, 45)},
-]
-def _arrive_token_label(e: Engine) -> str:
-    """樱境（用户 2026-12-14）：道具及代币变化里降临那一行写明是哪种代币。遗迹活动写「代币-遗迹-土」
-    （物理 / 魔法掉的是同一种碑），别的活动写「代币-<活动名>」；清单是空的返回空（照旧叫「降临活动代币」）。"""
-    ev = (arrive_items(e) or [{}])[0].get("ev") or {}
-    name = ev.get("name") or ""
-    if ev.get("kind") == "ruins":
-        return f"代币-遗迹-{name.split('之遗迹')[0]}"
-    return f"代币-{name}" if name else ""
+# 只保留最新读数，不为统计跳转页面，不写前后截图。
+DIAMOND = [{"id": "diamond", "num": (975, 95, 135, 55)}]
+TOKEN = [{"id": "token", "num": (1770, 95, 185, 55)}]
+GLORY_RANK = [{"id": "rank_all", "num": (240, 740, 160, 96)}]
 
 
-SHOT_ITEMS_ARRIVE = [
-    # 代币跟着清单第一条活动换：图标用 flow.yaml 里那个活动 token.icon 指的那张（art/icons/…），不另剪；名字同理（label）
-    {"id": "token", "name": "降临活动代币", "icon": (1705, 95, 60, 55), "num": (1770, 95, 185, 55),
-     "art": lambda e: (((arrive_items(e) or [{}])[0].get("ev") or {}).get("token") or {}).get("icon"),
-     "label": _arrive_token_label},
-]
-SHOT_ITEMS_ARENA = [
-    {"id": "coin", "name": "竞技币", "icon": (1540, 93, 56, 58), "num": (1630, 98, 160, 55)},
-    {"id": "rank", "name": "名次", "icon": None, "num": (265, 290, 85, 60)},
-    {"id": "score", "name": "积分", "icon": None, "num": (615, 295, 170, 55)},
-]
-SHOT_ITEMS_GLORY = [
-    {"id": "token", "name": "紫色代币", "icon": (1538, 92, 55, 68), "num": (1630, 100, 160, 50)},
-    {"id": "tier", "name": "段位", "icon": None, "num": (520, 492, 200, 55), "text": True},
-    {"id": "points", "name": "段位积分", "icon": None, "num": (495, 588, 250, 52)},
-    {"id": "rank_all", "name": "总排名", "icon": None, "num": (255, 758, 140, 62)},
-    {"id": "rank_tier", "name": "段位排名", "icon": None, "num": (585, 758, 140, 62)},
-]
+def _read_balance(e: Engine, key, name, icon, read, *, until=0, season=""):
+    try:
+        quantity = read()
+        if quantity:
+            balances.save(e.pack_dir.name, e.data_root, key, quantity, name, icon, until=until, season=season)
+    except (HomeLost, GameMaintenance):
+        raise
+    except (StepFailed, OSError, ValueError, cv2.error) as err:
+        e.log(f"{name}未能更新：{err}", "warn")
 
 
-def _on_arena_list(e: Engine) -> None:
-    if _arena_points(e) is None:
-        raise StepFailed("不在竞技场列表页")
+def finish_balances(e: Engine) -> None:
+    def diamond():
+        frame = e.settled_frame()
+        if e.see("home", frame):
+            return e.read_counts(DIAMOND, frame)["diamond"]
+    _read_balance(e, "diamond", "钻石", "items/home_diamond.png", diamond)
 
 
-def _on_event_page(e: Engine, ev: dict) -> None:
-    if not _event_shown(e, ev):
-        raise StepFailed(f"不在「{ev['name']}」活动页")
+def _event_balance(e: Engine, ev: dict) -> None:
+    token = ev.get("token")
+    if not token or not ev.get("until"):
+        return
+    d = e.deadline(ev["id"])
+    if not d or d.get("end", 0) <= time.time():
+        return
+
+    def count():
+        if ev["id"] == SANTA:
+            return _santa_count(e, ev)
+        if _event_shown(e, ev):
+            return e.read_counts(TOKEN, e.settled_frame())["token"]
+    _read_balance(e, ev["id"], token["name"], token["icon"], count, until=d["end"])
 
 
-def _on_glory_page(e: Engine) -> None:
-    if _glory_left(e) is None:
-        raise StepFailed("不在荣耀之巅页")
+def _glory_balance(e: Engine) -> None:
+    d = e.deadline("glory_end")
+    if not d or d.get("end", 0) <= time.time():
+        return
 
-
-def _shot_home(e: Engine):
-    go_home(e)
-    home_ui_ready(e, "契约", (1080, 1480))        # 主页放久了进观赏模式，顶栏和图标都藏起来
-
-
-def _shot_arrive(e: Engine):
-    items = arrive_items(e)
-    if not items:
-        raise StepFailed("降临清单是空的")
-    if items[0]["ev"]["id"] == SANTA:
-        # 这一期的顶栏只有体力，不得补截为代币。
-        raise StepFailed("未能在圣诞活动页读取木塞弹")
-    if not _open_area(e, items[0]["area"]) or not _pick_event(e, items[0]["ev"]):
-        raise StepFailed(f"本期没找到「{items[0]['ev']['name']}」")
-
-
-def _shot_arena(e: Engine):
-    open_from_home(e, GLORY_ARENA, "竞技", "竞技", title_roi=(40, 40, 400, 170))
-    if has_text(e, ARENA_SETTLE_ROI, "结算中"):
-        raise StepFailed("竞技场排名结算中")
-    _open_arena_list(e)
-
-
-# segs：会改动它的段；here：这几段自己走到那页时当场截（e.shot_here），不用跑完再专门开页面（用户 2026-12-04）
-STATUS_SHOTS = [
-    {"id": "home", "name": "体力 / 钻石 / 金币 / 契约", "rois": [SHOT_HOME_BAR, SHOT_CONTRACT], "items": SHOT_ITEMS_HOME, "open": _shot_home},
-    {"id": "arrive", "name": "降临活动代币", "rois": [SHOT_ARRIVE_BAR], "items": SHOT_ITEMS_ARRIVE, "open": _shot_arrive,
-     "segs": ["arrive"], "here": ["arrive"]},
-    {"id": "arena", "name": "竞技场名次 / 积分 / 竞技币", "rois": [SHOT_ARENA_TOP], "items": SHOT_ITEMS_ARENA, "open": _shot_arena,
-     "segs": ["arena"], "here": ["arena"]},
-    {"id": "glory", "name": "荣耀之巅段位 / 排名 / 紫色代币", "rois": [SHOT_GLORY_BAR, SHOT_GLORY_BANNER], "items": SHOT_ITEMS_GLORY, "open": _enter_glory,
-     "segs": ["glory", "collect"], "here": ["glory", "collect"]},
-]
+    def rank():
+        if _glory_left(e) is not None:
+            return e.read_counts(GLORY_RANK, e.settled_frame())["rank_all"]
+    _read_balance(e, "glory_end", "总排名", "", rank, until=d["end"], season=d["name"])
 
 
 HANDLERS = {

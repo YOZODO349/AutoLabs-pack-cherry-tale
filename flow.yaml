@@ -38,7 +38,7 @@ categories:
       - {id: ticket, name: 讨伐单抽券, do: [summon.ticket], hint: 讨伐扫荡一次，花 12 体力}
       - {id: hero, name: 英雄召唤免费一次, do: [summon.hero]}
       - {id: equip, name: 装备召唤免费一次, do: [summon.equip]}
-      - {id: contract, name: 契约抽卡, do: [contract], tip: 程序只会抽卡将契约点花完，需要提前选定好角色}
+      - {id: contract, name: 契约抽卡, do: [contract], opts: [contract_ten_only], tip: 请提前在游戏里选好角色}
   - id: guild
     name: 公会
     items:
@@ -76,6 +76,11 @@ categories:
 options:
   # 月卡每日赠礼以前是选项 gifts_monthly，2026-12-04 起是「配置」栏福利里的一项
   # diamond: true 的几项会花钻石：面板「配置」栏对应小项展开后用加减按钮选次数（标「需要花费钻石」）；max＝游戏里每天最多能买几次
+  - id: contract_ten_only
+    name: 每场只抽一次十连
+    type: bool
+    default: false
+    help: 不足 200 点跳过，十连后不补单抽。关闭后抽到不足 20 点。
   - id: stamina_buy
     name: 买体力
     type: int
@@ -182,14 +187,6 @@ options:
            drop: 一捧细沙（档案馆兑换：专属装备、风属性宝晶碎片）, note: 往期活动}
         - {id: aphro, area: m_arrive, name: 英雄降临【阿芙罗狄忒】, match: 阿芙罗狄, stages: [8, null, null, null, null, null],
            drop: 阿芙罗狄忒活动币；每关有稀有掉落「阿芙罗狄忒晋升宝晶」, note: 往期活动}
-  # 用户 2026-12-04：每轮做第一段之前、最后一段之后，把体力、代币、竞技场名次各截一张，查阅栏里「完成前 / 完成后」并排看（tasks.py 的 STATUS_SHOTS）
-  - id: status_shots
-    name: 统计每轮道具及代币变化   # 2026-12-10：截图只给程序读数字，用户只看数字
-    type: bool
-    default: true             # 用户 2026-12-06：每场都要能回头查，默认开
-
-    card: shots               # 面板「配置」栏单独一张卡片，不在「选项」对话框里
-    hint: 每轮多花 1–3 分钟进页面读数字，只看不点
   - id: arena_targets
     name: 竞技场目标
     type: text
@@ -231,6 +228,8 @@ options:
 
 # 手动模式（不定时，点一次「一键做完今天」）按这个顺序做完所有段：先把能领的体力领了，最后花体力、领任务
 # 首页倒计时里不在目录里的那几行（游戏里读到的）用哪张卡图做背景
+min_app: 19  # 需要绑定概览余额的引擎，旧版不支持
+balances: {diamond: 钻石}
 deadline_art: {glory_end: pvp/glory.jpg, glory_open: pvp/glory.jpg}
 
 oneshot: [boot, gifts, banquet, friends, mail, summon, guild, guild_reward, contract, adventure, arena, glory, collect, arrive, tasks]
@@ -320,10 +319,10 @@ segments:
       back: 回主页
   - id: contract
     name: 契约
-    note: 只抽当前选中的角色；十连为主，剩 20 以上单抽花完
-    tip: 程序只会抽卡将契约点花完，需要提前选定好角色   # 面板里这一段的名字下面一直显示（用户 2026-12-04）
+    note: 只抽当前选中的角色。开启每场只抽一次十连后，不足 200 点跳过，不补单抽
+    tip: 请提前在游戏里选好角色
     steps:
-      draw: 抽到额度用完
+      draw: 契约抽卡
       back: 回主页
   - id: guild
     name: 公会任务（挖矿、签到、贡献（金币））
