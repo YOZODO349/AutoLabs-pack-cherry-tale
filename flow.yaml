@@ -62,13 +62,16 @@ categories:
   - id: pvp
     name: 竞技
     items:
-      - {id: arena, name: 竞技场挑战, do: [arena.fights], opts: [arena_targets, arena_buy, report_loss]}
-      - {id: arena_reward, name: 竞技场每日奖励, do: [arena.reward]}
+      - {id: arena, name: 竞技场挑战, do: [arena.fights], opts: [arena_daily_once, arena_targets, arena_buy, report_loss]}
+      - {id: arena_reward, name: 竞技场每日奖励, do: [arena.reward], hint: 开启每天随机挑战一次时跳过}
       - {id: glory, name: 荣耀之巅挑战, do: [glory.free, glory.buy, glory.extra], opts: [glory_buy], hint: 休赛时自动跳过，不用取消勾；新赛季开赛程序会自动重新勾上}
       - {id: glory_chest, name: 荣耀之巅宝箱, do: [glory.chest, collect.glory_chest]}
   - id: tasks
     name: 任务
+    single_item: true
     items:
+      - {id: equip, name: 装备强化一次, do: [tasks.equip], default_off: true, tip: 随机选未穿戴的 1 级装备升到 2 级，消耗 7 金币和 20 份强化素材}
+      - {id: hero, name: 英雄升级一次, do: [tasks.hero], default_off: true, tip: 消耗经验书，给低级英雄升一级}
       - {id: daily, name: 每日任务 + 宝箱, do: [tasks.daily]}
       - {id: guild, name: 公会任务, do: [tasks.guild]}
       - {id: weekly, name: 每周任务, do: [tasks.weekly]}
@@ -77,10 +80,16 @@ options:
   # 月卡每日赠礼以前是选项 gifts_monthly，2026-12-04 起是「配置」栏福利里的一项
   # diamond: true 的几项会花钻石：面板「配置」栏对应小项展开后用加减按钮选次数（标「需要花费钻石」）；max＝游戏里每天最多能买几次
   - id: contract_ten_only
-    name: 每场只抽一次十连
-    type: bool
+    # 沿用原来的键。旧版开关的布尔值在面板中对应 "true" 和 "false"。
+    name: 契约抽卡方式
+    type: choice
     default: false
-    help: 不足 200 点跳过，十连后不补单抽。关闭后抽到不足 20 点。
+    choices: [["false", 抽到不足 20 点], ["true", 每场一次十连], [single, 每天一次单抽]]
+    cards:
+      "false": {name: 抽到不足 20 点, from: "#526885", to: "#334460"}
+      "true": {name: 每场一次十连, from: "#946546", to: "#73452d"}
+      single: {name: 每天一次单抽, from: "#38796f", to: "#21534c"}
+    help: 「窥探契约」每天单抽一次用 20 点，早上 5 点重置。十连每场用 200 点。点数不够就跳过。
   - id: stamina_buy
     name: 买体力
     type: int
@@ -98,7 +107,13 @@ options:
     zero: 不邀
     default: 0                # 花钻石的选项默认都不花（2026-12-09 开源准备），要花的自己在「配置」栏调
     hint: 每位 +12 体力，两场宴席都邀；不邀就只吃免费的 120 体力
+  - id: arena_daily_once
+    name: 每天随机挑战一次
+    type: bool
+    default: false
+    help: 不用填名字。只在还剩 5/5 次时随机打一场，不买次数，不领竞技场奖励。请勾选「每日任务 + 宝箱」领奖。
   - id: arena_buy
+    when: {arena_daily_once: ["false"]}
     name: 竞技场多买挑战次数
     type: int
     diamond: true
@@ -188,14 +203,16 @@ options:
         - {id: aphro, area: m_arrive, name: 英雄降临【阿芙罗狄忒】, match: 阿芙罗狄, stages: [8, null, null, null, null, null],
            drop: 阿芙罗狄忒活动币；每关有稀有掉落「阿芙罗狄忒晋升宝晶」, note: 往期活动}
   - id: arena_targets
+    when: {arena_daily_once: ["false"]}
     name: 竞技场目标
     type: text
     default: ""
     placeholder: 玩家名字
     private: true               # 配置码里不带（别的玩家的名字，换个号也用不上）
-    help: 多个名字用逗号分隔，不填就不打
-    hint: 填要打的玩家名字，逗号分隔；列表滑到顶，从上往下找排名最高的那个目标再打。不填就不打
+    help: 随机模式忽略名单。按名单打时用逗号分隔，留空不打
+    hint: 随机模式忽略名单。按名单打时找排名最高的目标，留空不打
   - id: report_loss
+    when: {arena_daily_once: ["false"]}
     name: 竞技场打输时汇报目标
     type: bool
     default: true
@@ -228,7 +245,7 @@ options:
 
 # 手动模式（不定时，点一次「一键做完今天」）按这个顺序做完所有段：先把能领的体力领了，最后花体力、领任务
 # 首页倒计时里不在目录里的那几行（游戏里读到的）用哪张卡图做背景
-min_app: 19  # 需要绑定概览余额的引擎，旧版不支持
+min_app: 22  # 旧引擎默认勾选所有新增任务，必须支持 default_off 才能安装
 balances: {diamond: 钻石}
 deadline_art: {glory_end: pvp/glory.jpg, glory_open: pvp/glory.jpg}
 
@@ -319,7 +336,7 @@ segments:
       back: 回主页
   - id: contract
     name: 契约
-    note: 只抽当前选中的角色。开启每场只抽一次十连后，不足 200 点跳过，不补单抽
+    note: 只抽当前选中的角色。可抽到不足 20 点、每场一次十连，或每天一次单抽
     tip: 请提前在游戏里选好角色
     steps:
       draw: 契约抽卡
@@ -360,11 +377,11 @@ segments:
       back: 回主页
   - id: arena
     name: 竞技场
-    note: 列表滑到顶，按目标 ID 从上往下找排名最高的打，免费 5 次 + 按「花钻石」卡片买的次数
+    note: 默认按名单挑战。每天随机挑战一次时不买次数，跳过竞技场每日奖励
     steps:
       enter: 进竞技场
       fights: 挑战目标
-      reward: 每日奖励一键领取
+      reward: 竞技场每日奖励
       back: 回主页
   - id: glory
     name: 荣耀之巅
@@ -384,9 +401,11 @@ segments:
       glory_chest: 荣耀之巅宝箱
       back: 回主页
   - id: tasks
-    name: 任务宝箱
-    note: 任务图标在「契约」右边。先领取任务奖励，再领有礼物标记的宝箱。每日从左边开始，每周优先领最高档
+    name: 任务与宝箱
+    note: 装备强化和英雄升级各自勾选，不受每日总进度影响。再按勾选领取任务奖励和宝箱
     steps:
+      equip: 装备强化一次
+      hero: 英雄升级一次
       daily: 每日任务 + 宝箱
       guild: 公会任务
       weekly: 每周任务

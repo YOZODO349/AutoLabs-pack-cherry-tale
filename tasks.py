@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import random
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -827,51 +828,61 @@ def summon(e: Engine) -> None:
 SWEEP_RESULT_WAIT_S = 30        # 点了扫荡后等结果窗出「扫荡完成」最多多久（扫五次 + 额外获得要滚十几秒）
 
 
-CONTRACT_LEFT_ROI = (1360, 88, 170, 74)   # 契约页顶部中间「当前额度」（不含下面的倒计时）
+CONTRACT_LEFT_ROI = (1260, 88, 184, 74)   # 顶栏右对齐，给五位数和千分符留足空间，避开左右图标
 # 2026-12-27：240 只是每天自己回充的上限，游戏送的点数会叠在上面（实测 330 / 530 / 564 / 1664）。
 # 1.0.12 按 240 封顶，530 点那天三次都报「读不出契约额度」。这里只拦明显不是额度的数（主页同一位置是金币数）。
-CONTRACT_LEFT_MAX = 9999
+CONTRACT_LEFT_MAX = 99999
 
 
 def _contract_left(e: Engine) -> int | None:
     for _ in range(3):
-        nums = e.ocr_ints(CONTRACT_LEFT_ROI)
-        if nums:
-            return nums[0]
+        # 固定方向读数由新引擎提供。旧本体单独更新游戏包时仍用原来的识别接口。
+        raw = getattr(e, "ocr_upright", e.ocr_text)(CONTRACT_LEFT_ROI)
+        raw = re.sub(r"[,，\s]", "", raw)
+        if re.fullmatch(r"\d{1,9}", raw):
+            return int(raw)
         e.sleep(1)
     return None
 
 
 def contract(e: Engine) -> None:
-    """额度每 3 分钟 +1、回充到 240 为止，赠送的点数可以超过 240。十连模式每场最多发一次点击，连断线重做、续接也不补点。"""
+    """兼容旧开关。十连按场次限制，单抽按游戏日限制。"""
+    mode = str(e.option("contract_ten_only", False)).lower()
     with e.step("draw"):
-        if "contract" in e.attempted:
-            e.note("本场已尝试十连，不重复抽卡，请在游戏内核对余额", skipped=True)
+        if mode not in ("false", "true", "single"):
+            raise StepFailed("无法确认契约抽卡方式，请重新选择")
+        if mode == "single" and e.done_today("contract_single"):
+            e.note("今天已尝试单抽，保留其余契约点", skipped=True)
+        elif "contract" in e.attempted:
+            e.note("本场已尝试抽卡，不重复抽卡，请在游戏内核对余额", skipped=True)
         else:
-            _draw_contract(e, e.option("contract_ten_only", False))
+            _draw_contract(e, once=mode != "false", single=mode == "single")
 
     with e.step("back"):
         go_home(e)
 
 
-def _draw_contract(e: Engine, once: bool) -> None:
+def _draw_contract(e: Engine, once: bool, single: bool = False) -> None:
     # 认不出契约页就别读额度：主页同一位置是金币数
     open_from_home(e, (1082, 1480), "契约", "契约", title_roi=(40, 40, 400, 170))
     e.sleep(1.5)
     left = _contract_left(e)
     if left is None or not 0 <= left <= CONTRACT_LEFT_MAX:
         raise StepFailed("读不出契约额度")
-    if once and left < 200:
-        e.note(f"契约额度 {left}，不足 200 点，保留到下场", skipped=True)
+    required = 20 if single else 200
+    if once and left < required:
+        e.note(f"契约额度 {left}，不足 {required} 点，保留到下场", skipped=True)
         return
     start, spent, misses = left, 0, 0
     while left >= 20 and misses < 3:
         if misses and (not has_text(e, (40, 40, 400, 170), "契约") or _contract_left(e) != left):
             raise StepFailed("无法确认契约页和抽卡额度，停止重试")
-        cost = 200 if left >= 200 else 20
+        cost = 200 if not single and left >= 200 else 20
         if once:
             # 先记再点，避免点击已送达但结果回传失败时再次扣点。
             e.mark_attempted("contract")
+            if single:
+                e.mark_today("contract_single")
         e.tap(*((2144, 1132) if cost == 200 else (2147, 1018)), "抽卡十次" if cost == 200 else "抽卡")
         e.sleep(3)
         for _ in range(3):
@@ -1854,7 +1865,34 @@ def _scan_arena_targets(e: Engine, targets: list[str], pages: int = 12) -> tuple
     return None
 
 
+def _arena_daily_left(e: Engine) -> int:
+    """只有明确读到 5/5 才能确定今天还没打。只读出分母 5 不算。"""
+    for _ in range(3):
+        text = e.ocr_text((1370, 1390, 300, 110))
+        if m := re.search(r"(?<!\d)([0-5])\s*/\s*5(?!\d)", text):
+            return int(m[1])
+        e.sleep(1)
+    raise StepFailed("未能核实竞技场次数，今天是否已经挑战过不确定")
+
+
+def _arena_random_button(e: Engine) -> tuple[int, int]:
+    frame = e.settled_frame()
+    buttons = [(x, y) for text, x, y in e.ocr_boxes((2100, 510, 430, 730), frame)
+               if text.strip() == "挑战" and 2210 <= x <= 2410 and 565 <= y <= 1190
+               and _bright_button(frame, x, y)]
+    if not buttons:
+        raise StepFailed("没有找到可点击的竞技场「挑战」按钮")
+    return random.choice(buttons)
+
+
 def arena(e: Engine) -> None:
+    once = e.option("arena_daily_once", False)
+    if once and (not e.wants("fights") or e.done_today("arena_daily_once")):
+        for step in ("enter", "fights", "reward", "back"):
+            if e.wants(step):
+                with e.step(step):
+                    e.note("随机模式不领竞技场奖励" if step == "reward" else "今天不再随机挑战", skipped=True)
+        return
     with e.step("enter"):
         open_from_home(e, GLORY_ARENA, "竞技", "竞技", title_roi=(40, 40, 400, 170))
         # 樱境 2026-11-30（周一）05:03：竞技场卡片显示「排名结算中 开启倒数 00:26:06」，次数读成 0/5，
@@ -1865,25 +1903,32 @@ def arena(e: Engine) -> None:
         _open_arena_list(e)
 
     if e.wants("fights"):
-        _arena_fights(e)
+        _arena_fights(e, once=once)
     if e.wants("reward"):
-        _arena_reward(e)
+        if once:
+            with e.step("reward"):
+                e.note("随机模式不领竞技场奖励，请在每日任务领奖", skipped=True)
+        else:
+            _arena_reward(e)
 
     with e.step("back"):
         go_home(e)
 
 
-def _arena_fights(e: Engine) -> None:
+def _arena_fights(e: Engine, once: bool = False) -> None:
     with e.step("fights"):
-        targets = _arena_targets(e)
-        if not targets:
-            e.note("没填竞技场目标，这次不打：在「配置」栏竞技场那一项里填要打的玩家名字", skipped=True)
+        targets = [] if once else _arena_targets(e)
+        if not once and not targets:
+            e.note("未填竞技场目标。可填玩家名字或开启「每天随机挑战一次」", skipped=True)
             return
-        want = max(0, int(e.option("arena_buy", 0) or 0))
+        want = 0 if once else max(0, int(e.option("arena_buy", 0) or 0))
         wins = losses = bought = 0
         tried_buy = False
-        for _ in range(5 + want + 2):
-            left = _arena_left(e)
+        for _ in range(1 if once else 5 + want + 2):
+            left = _arena_daily_left(e) if once else _arena_left(e)
+            if once and left != 5:
+                e.note(f"竞技场剩 {left}/5，今天已挑战过，不再打", skipped=True)
+                return
             if left <= 0:
                 if not want or tried_buy:
                     break
@@ -1894,22 +1939,29 @@ def _arena_fights(e: Engine) -> None:
                     break
                 _wait_arena_list(e)
                 continue
-            hit = _scan_arena_targets(e, targets)
+            hit = _arena_random_button(e) if once else _scan_arena_targets(e, targets)
             if not hit:
                 # 樱境 2026-12-01 08:17：目标排第 9，只看了滑到顶后的前 4 名，记成「今天没有挑战次数」，一场没打。
                 # 现在整张名单往下翻着找；真找不到就算失败（黄格），别再当成完成。
                 raise StepFailed(f"名单里找不到目标 ID（{'、'.join(targets)}），还剩 {left} 次没打"
                                  + (f"；已打 {wins + losses} 场" if wins or losses else ""))
-            e.tap(*hit, "挑战目标")
+            before = _arena_points(e)
+            e.tap(*hit, "随机挑战" if once else "挑战目标")
             e.sleep(4)
             if close_profile(e):
                 raise StepFailed("点「挑战」打开了玩家资料页，没进对战准备")
-            before = _arena_points(e)
+            if once:
+                if not has_text(e, ARENA_START_ROI, "战斗开始"):
+                    raise StepFailed("未能确认竞技场组队页，没有开始战斗")
+                # 先写入当天的防重记录，防止断线或续接再次开打。
+                e.mark_today("arena_daily_once")
             e.tap(2353, 1422, "战斗开始")
             # 用户 2026-12-01：以前死等 42 秒再看，太久；改成开打后每秒看一次结算页，一出来就点
             fight_t0 = time.monotonic()
-            recheck = [6, 12, 18]           # 开打后这几秒各看一次按钮还在不在，别每秒多认一次字
-            while time.monotonic() - fight_t0 < ARENA_FIGHT_LIMIT_S:
+            recheck = [] if once else [6, 12, 18]   # 只打一场时不重发开始指令
+            # 随机对手可能打得更久。实测一场已接近原来的 150 秒。
+            limit = 360 if once else ARENA_FIGHT_LIMIT_S
+            while time.monotonic() - fight_t0 < limit:
                 e.sleep(1)
                 if has_text(e, ARENA_RESULT_ROI, "获得积分"):
                     break
@@ -1919,7 +1971,7 @@ def _arena_fights(e: Engine) -> None:
                     if has_text(e, ARENA_START_ROI, "战斗开始"):
                         e.tap(2353, 1422, "战斗开始（再点）")
             else:
-                raise StepFailed(f"竞技场战斗 {ARENA_FIGHT_LIMIT_S} 秒还没看到结算页")
+                raise StepFailed(f"竞技场战斗 {limit} 秒还没看到结算页")
             e.log(f"战斗 {time.monotonic() - fight_t0:.0f} 秒出结算")
             e._save_frame(f"arena_result_{wins + losses + 1}")
             banner_win = has_text(e, ARENA_BANNER_ROI, "Win") or has_text(e, ARENA_BANNER_ROI, "胜利")
@@ -2081,7 +2133,8 @@ def _task_chests(e: Engine, expected: int | None = None) -> tuple[int, list[int]
         if attempt:
             e.sleep(1)
         frame = e.settled_frame()
-        nums = e.ocr_ints((690, 275, 300, 90), frame)
+        raw = getattr(e, "ocr_upright", e.ocr_text)((690, 275, 300, 90), frame)
+        nums = [int(n) for n in re.findall(r"\d+", raw)]
         if nums and (expected is None or nums[0] == expected):
             return nums[0], [t for t, x in CHEST_X.items() if t <= nums[0] and _chest_badge(frame, x)]
         if not nums and attempt == 0:
@@ -2119,6 +2172,14 @@ def _open_tasks(e: Engine) -> None:
 
 
 def tasks(e: Engine) -> None:
+    # 两项升级与领奖分别勾选。只检查各自的 0/1，不看总点数，也不提前领奖。
+    if e.wants("equip"):
+        with e.step("equip"):
+            _run_daily_upgrade(e, "daily_equip_once", "装备强化1次", _daily_equip)
+    if e.wants("hero"):
+        with e.step("hero"):
+            _run_daily_upgrade(e, "daily_hero_once", "英雄等级提升1次", _daily_hero)
+
     opened = e.wants("daily")
     if opened:
         _tasks_daily(e)
@@ -2150,6 +2211,188 @@ def tasks(e: Engine) -> None:
 
     with e.step("back"):
         go_home(e)
+
+
+def _daily_row(e: Engine, frame, quest: str) -> tuple[bool, tuple[int, int] | None]:
+    """返回本项是否已经完成，以及尚未完成时同行的「前往」坐标。"""
+    # 三个条件须在同一行。尤其不能把「英雄技能等级提升」或市集的前往当成升级。
+    rows = e.ocr_boxes((565, 445, 705, 965), frame)
+    for text, _, y in rows:
+        if text.replace(" ", "") != quest or not 510 <= y <= 1310:
+            continue
+        # 大框有时漏掉小数字，只在缺读时复核该行，已有的 1/1 不能被复读覆盖。
+        counts = [s.replace(" ", "") for s, x, cy in rows if abs(x - 1030) < 60 and abs(cy - y - 69) < 32]
+        if not counts:
+            counts = [s.replace(" ", "") for s, _, _ in e.ocr_boxes((930, y + 11, 200, 113), frame)]
+        if counts == ["1/1"]:
+            return True, None
+        if counts != ["0/1"]:
+            continue
+        hit = next(((x, cy) for s, x, cy in e.ocr_boxes(TASK_CLAIM_ROI, frame)
+                    if s.strip() == "前往" and abs(cy - y) < 44 and abs(x - 2270) < 80), None)
+        return False, hit
+    return False, None
+
+
+def _find_daily_row(e: Engine, quest: str) -> tuple[bool, tuple[int, int] | None]:
+    for page in range(6):
+        frame = e.settled_frame()
+        if "每日" not in e.ocr_text((44, 285, 503, 146), frame):
+            break
+        done, hit = _daily_row(e, frame, quest)
+        if done or hit:
+            return done, hit
+        if page < 5:
+            e.dev.swipe(1390, 1230, 1390, 678, 950)
+            e.sleep(1.4)
+    return False, None
+
+
+def _gear_candidates(e: Engine, frame) -> list[tuple[int, int]]:
+    """只匹配右侧背包内的白底 1 级角标，不点左侧穿戴栏和底部的分解 / 一键装备。"""
+    if "一键卸下" not in e.ocr_text((1860, 1215, 385, 173), frame):
+        return []
+    tpl = e.templates["gear_lv1"][0]
+    scores = cv2.matchTemplate(frame[240:1230, 1550:2550], tpl, cv2.TM_CCOEFF_NORMED)
+    ys, xs = np.where((scores >= .91) & (scores == cv2.dilate(scores, np.ones((25, 25), np.uint8))))
+    # 角标在格子左下，点击其右上方的格子中心。
+    return [(int(x) + 1620, int(y) + 203) for y, x in zip(ys, xs)
+            if y >= 110 and min(abs(int(x) - col) for col in (42, 240, 439, 637, 835)) < 24]
+
+
+def _gear_selected(e: Engine, frame) -> bool:
+    if not e.see("gear_lv1", frame):
+        return False
+    actions = e.ocr_text((920, 450, 580, 148), frame)
+    return ("穿戴" in actions and "锁定" in actions and "解锁" not in actions
+            and "强化" in e.ocr_text((1160, 1230, 345, 140), frame))
+
+
+def _gear_minimum(frame) -> bool:
+    # 「-10」由明黄变灰，数字 1 在部分画面上会被 OCR 读作 T。
+    return float(np.median(frame[1300:1352, 180:310, 2])) < 165
+
+
+GEAR_MATERIALS = (1050, 209, 420, 110)
+GEAR_PREVIEW = (533, 433, 480, 99)
+
+
+def _gear_ready(e: Engine, frame) -> bool:
+    if not _gear_minimum(frame) or "强化消耗素材" not in e.ocr_text(GEAR_MATERIALS, frame):
+        return False
+    if re.findall(r"\+(\d+)", e.ocr_text(GEAR_PREVIEW, frame)) != ["1", "2"]:
+        return False
+    material = re.fullmatch(r"(\d+)/20", e.ocr_text((1070, 418, 432, 125), frame).replace(",", ""))
+    return bool(material and int(material[1]) >= 20
+                and e.ocr_ints((1140, 1280, 174, 104), frame) == [7]
+                and "强化" in e.ocr_text((1100, 1260, 390, 135), frame))
+
+
+def _daily_equip(e: Engine) -> bool:
+    for page in range(4):
+        frame = e.settled_frame()
+        candidates = _gear_candidates(e, frame)
+        if candidates:
+            break
+        if page == 3 or "拥有数" not in e.ocr_text((1550, 134, 900, 115), frame):
+            return False
+        e.dev.swipe(1900, 1110, 1900, 400, 750)
+        e.sleep(1.5)
+    e.tap(*random.choice(candidates), "随机查看 1 级装备")
+    e.sleep(1.6)
+    if not _gear_selected(e, e.settled_frame()):
+        return False
+    e.tap(1354, 1310, "打开装备强化")
+    e.sleep(1.6)
+    # 实测默认把 +1 直接升到 +50，先减到最少，再核对等级和两种花费。
+    for _ in range(6):
+        frame = e.settled_frame()
+        if "强化消耗素材" not in e.ocr_text(GEAR_MATERIALS, frame):
+            return False
+        if _gear_minimum(frame):
+            break
+        e.tap(247, 1324, "强化数量减 10")
+        e.sleep(.65)
+    if not _gear_ready(e, e.settled_frame()):
+        return False
+    e.mark_today("daily_equip_once")
+    e.tap(1371, 1326, "装备强化 +1 → +2（7 金币、20 素材）")
+    e.sleep(3)
+    return True
+
+
+def _hero_candidates(e: Engine, frame) -> list[tuple[int, int, int]]:
+    # 从头像左下角等级移到头像中央。只滚动列表，不改玩家的筛选和排序。
+    return sorted((int(s), x + 50, y - 62)
+                  for s, x, y in e.ocr_boxes((0, 291, 398, 1100), frame)
+                  if re.fullmatch(r"[1-9]|10", s) and min(abs(x - 52), abs(x - 232)) < 28
+                  and 451 <= y <= 1350)
+
+
+def _hero_ready(e: Engine, frame, level: int) -> bool:
+    lv = re.search(r"Lv\.?\s*(\d+)\s*/\s*(\d+)", e.ocr_text((2250, 244, 243, 118), frame), re.I)
+    if not lv or int(lv[1]) != level or not 1 <= level < int(lv[2]):
+        return False
+    exp = re.search(r"(\d+)\s*/\s*(\d+)", e.ocr_text((1900, 309, 402, 94), frame))
+    if not exp or not 0 < int(exp[2]) - int(exp[1]) <= 2600:
+        return False
+    # 先核对低档经验书的存量，一键升级和直接点经验书都不用。
+    books = e.ocr_boxes((1610, 404, 870, 248), frame)
+    have = sum(value * int(s[1:]) for s, x, y in books if re.fullmatch(r"[xX]\d+", s) and abs(y - 578) < 22
+               for cx, value in ((1692, 30), (1872, 140), (2052, 540), (2232, 1100), (2412, 2600))
+               if abs(x - cx) < 60)
+    return (have >= int(exp[2]) - int(exp[1])
+            and any(s == "升级" and abs(x - 1842) < 60 and abs(y - 1274) < 35
+                    for s, x, y in e.ocr_boxes((1620, 1180, 439, 187), frame)))
+
+
+def _daily_hero(e: Engine) -> bool:
+    for page in range(10):
+        frame = e.settled_frame()
+        if "经验书" not in e.ocr_text((1573, 371, 615, 90), frame):
+            return False
+        for level, x, y in _hero_candidates(e, frame)[:3]:
+            e.tap(x, y, f"查看 {level} 级英雄")
+            e.sleep(1.5)
+            current = e.settled_frame()
+            if "经验书" not in e.ocr_text((1573, 371, 615, 90), current):
+                return False
+            if _hero_ready(e, current, level):
+                e.mark_today("daily_hero_once")
+                e.tap(1840, 1270, "英雄普通升级一次")
+                e.sleep(3)
+                return True
+        if page < 9:
+            e.dev.swipe(280, 1280, 280, 368, 170)
+            e.sleep(2)
+    return False
+
+
+def _run_daily_upgrade(e: Engine, key: str, quest: str, action) -> None:
+    if e.done_today(key):
+        e.note("今天已尝试，不重复消耗", skipped=True)
+        return
+    _open_tasks(e)
+    done, hit = _find_daily_row(e, quest)
+    if done:
+        e.note("今天已完成", skipped=True)
+    elif not hit:
+        e.note("未确认本项为 0/1 或未找到前往按钮", skipped=True)
+    else:
+        e.tap(*hit, f"每日·{quest}·前往")
+        e.sleep(3)
+        if not action(e):
+            e.note("没有找到可安全升级的目标或材料不足", skipped=True)
+        else:
+            # 只核对这一行，勾选「每日任务 + 宝箱」时才会领取奖励。
+            go_home(e)
+            _open_tasks(e)
+            confirmed, _ = _find_daily_row(e, quest)
+            if confirmed:
+                e.note(f"{quest}已完成（1/1）")
+            else:
+                e.note("已尝试，未确认 1/1，今天不再重复", skipped=True)
+    go_home(e)
 
 
 def _tasks_daily(e: Engine) -> None:
