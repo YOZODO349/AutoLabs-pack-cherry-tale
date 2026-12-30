@@ -3350,6 +3350,27 @@ def _wait_santa_result(e: Engine, ev: dict, n: int, limit: float = 240) -> None:
     raise StepFailed(f"关卡{n}未确认胜利结算，停止连续挑战")
 
 
+def _wait_santa_list(e: Engine, ev: dict) -> None:
+    """通关退出后可能还有剧情。只在这一场的返回途中快进，禁止在未知页面补点。"""
+    skips = 0
+    remaining = 15
+    while remaining:
+        frame = e.settled_frame()
+        skip = e.see("santa_story", frame)
+        if skip and skip.brightness > .8 and skips < 4:
+            e.tap(skip.x, skip.y, "跳过圣诞关卡通关后的剧情")
+            skips += 1
+            remaining = 15  # 快进后重新给活动列表留足加载时间
+            e.sleep(2)
+            continue
+        if (ev["name"] in e.ocr_text(ARRIVE_NAME_ROI, frame)
+                and "降临" in e.ocr_text((40, 40, 260, 140), frame)):
+            return
+        remaining -= 1
+        e.sleep(1)
+    raise StepFailed("已结算，但没有回到圣诞活动列表")
+
+
 def _santa_stage(e: Engine, ev: dict, n: int, key: str, times: int):
     """入口和出口都在同一关详情页。只要单扫可用就走原来的扫荡流程。"""
     cost = ev["stages"][n - 1]
@@ -3381,13 +3402,7 @@ def _santa_stage(e: Engine, ev: dict, n: int, key: str, times: int):
         e.log(f"等待关卡{n}战斗结束（本关已打 {done} 次）")
         _wait_santa_result(e, ev, n)
         e.sleep(2)
-        for _ in range(15):
-            f = e.settled_frame()
-            if ev["name"] in e.ocr_text(ARRIVE_NAME_ROI, f) and "降临" in e.ocr_text((40, 40, 260, 140), f):
-                break
-            e.sleep(1)
-        else:
-            raise StepFailed("已结算，但没有回到圣诞活动列表")
+        _wait_santa_list(e, ev)
         if not _goto_stage(e, n, ev):
             raise StepFailed("已结算，未回到原关卡，不再出战")
         now, used = _stamina_after(e, now, cost, 1)
