@@ -1033,6 +1033,11 @@ def home_ui_ready(e: Engine, label: str, near: tuple[int, int]) -> bool:
             continue
         if close_banner(e):             # 2026-12-05 08:17：「周年前夜祭」banner 盖着主页，点中间点在 banner 上没用
             continue
+        # 关活动横幅后有时会进入特惠礼包。商城只按返回，不能点屏幕中间。
+        if "特惠礼包" in e.ocr_spots([GIFTS_TITLE_ROI]):
+            e.dev.back()
+            e.sleep(2)
+            continue
         e.tap(*SCREEN_CENTER, "点屏幕中间唤醒界面")
         e.sleep(1.2)
         if close_profile(e):            # 其实不在主页，点中间点开了好友资料：关掉后回主页再找
@@ -1327,7 +1332,8 @@ def _guild_mining(e: Engine, from_hall: bool) -> None:
             e.dev.back()
             e.sleep(2.5)
         if not tap_text(e, GUILD_MINE_ROI, "挖", "公会挖矿"):
-            if i:
+            # 大厅或贡献弹窗仍在时，不能把公告或宝箱当成挖矿入口。
+            if i or not has_text(e, (1200, 430, 900, 240), "大厅"):
                 break
             e.tap(1749, 700, "公会挖矿（按坐标）")
         if _wait_texts(e, MINE_COUNT_ROI, ["可执行"], timeout=10):
@@ -1382,14 +1388,28 @@ def _donate(e: Engine, want: int) -> str:
 REWARD_OPEN_ROI = (800, 380, 1000, 300)     # 贡献奖励窗「公会今日贡献值」（大厅这块是公告，没有这几个字）
 
 
-def _close_contribution(e: Engine) -> None:
-    """点 X 关贡献奖励窗，关没关看「今日贡献」还在不在（12-08 22:40 点了 X 窗还开着）。"""
-    for i in range(3):
-        e.tap(*REWARD_CLOSE, "关贡献奖励窗" + ("（再点）" if i else ""))
+def _close_contribution(e: Engine) -> bool:
+    """先关已领取的宝箱详情，再关贡献窗，看到大厅才返回。返回是否见过已领取提示。"""
+    confirms = closes = 0
+    for _ in range(8):
+        frame = e.settled_frame()
+        text = e.ocr_spots([(760, 395, 1040, 250), (30, 45, 420, 145)], frame)
+        if "宝箱内容" in text and "奖励已领取" in text:
+            # 12-31 节能档的确认按钮中心在 y=1100，旧坐标 1035 落在按钮上方。
+            point = next(((x, y) for s, x, y in e.ocr_boxes((1100, 960, 356, 210), frame)
+                          if s == "确认" and abs(x - 1280) < 70), None)
+            if point and confirms < 3:
+                e.tap(*point, "确认（已经领过）")
+                confirms += 1
+        elif "贡献奖励" in text and "今日贡献" in text:
+            if closes >= 3:
+                break
+            e.tap(*REWARD_CLOSE, "关贡献奖励窗" + ("（再点）" if closes else ""))
+            closes += 1
+        elif "公会大厅" in e.ocr_text((30, 45, 420, 145), frame):
+            return bool(confirms)
         e.sleep(1.5)
-        if not has_text(e, REWARD_OPEN_ROI, "今日贡献"):
-            return
-    raise StepFailed("贡献奖励窗关不掉")
+    raise StepFailed("关闭贡献奖励后未确认回到公会大厅")
 
 
 def _contribution_reward(e: Engine) -> str:
@@ -1409,10 +1429,9 @@ def _contribution_reward(e: Engine) -> str:
     e.tap(REWARD_CHESTS[top], REWARD_CHEST_Y, f"领 {top} 档宝箱")
     e.sleep(2.5)
     got = close_congrats(e)
-    if not got and has_text(e, (500, 380, 1500, 400), "已领"):
-        e.tap(1280, 1035, "确认（已经领过）")
-        e.sleep(1.5)
-    _close_contribution(e)
+    already = _close_contribution(e)
+    if not got and not already:
+        raise StepFailed("未确认贡献宝箱领取结果")
     return f"贡献奖励已领（今日贡献值 {value}，点 {top} 档）" if got else f"贡献奖励今天已经领过（今日贡献值 {value}）"
 
 
@@ -1711,15 +1730,19 @@ def _claim_mining(e: Engine) -> bool:
         return False
     e.tap(*point, "领取个人挖矿全部奖励")
     # 12-25 实测公会币先增加，数秒后才出奖励窗。不要连点下一行。
+    closes = 0
     for _ in range(12):
-        e.sleep(1.4)
+        e.sleep(2 if closes else 1.4)
         frame = e.settled_frame()
         text = e.ocr_spots([(790, 75, 1000, 176), (880, 1420, 800, 120)], frame)
         if "Congratulations" in text or "请点击任一处" in text:
+            if closes >= 3:
+                raise StepFailed("挖矿奖励窗仍未关闭，不重复领取")
             e.sleep(.7)
             e.tap(1280, 1478, "关闭挖矿奖励")
-            e.sleep(2)
-            if _mine_claim_button(e, e.settled_frame()):
+            closes += 1
+        elif closes:
+            if _mine_claim_button(e, frame):
                 raise StepFailed("领完后仍有可领的个人挖矿奖励")
             return True
     raise StepFailed("未确认挖矿奖励弹窗，不重复领取")
@@ -3307,6 +3330,37 @@ def _santa_team(e: Engine, ev: dict, n: int, frame) -> bool:
             and e.ocr_text((2170, 1371, 114, 85), frame).strip() == str(ev["stages"][n-1]))
 
 
+def _santa_prepare_ready(e: Engine, ev: dict, n: int, before: int, frame) -> bool:
+    if not _bright_button(frame, 2245, 1243):
+        return False
+    try:
+        stamina, green = _santa_detail(e, ev, n, frame)
+    except StepFailed:
+        return False
+    return not green and stamina >= ev["stages"][n - 1] and before <= stamina <= before + 1
+
+
+def _prepare_santa_team(e: Engine, ev: dict, n: int, before: int) -> None:
+    """准备偶尔不响应。只在连续两帧仍是原关详情时补一次，不代替组队页核验。"""
+    cost = ev["stages"][n - 1]
+    e.tap(2245, 1243, f"圣诞关卡{n} 战斗准备")
+    e.sleep(2)
+    confirmed = False
+    for poll in range(12):
+        frame = e.settled_frame()
+        if _santa_team(e, ev, n, frame):
+            return
+        # 留出切页时间，只在第 3、4 次检查时复读详情，避免慢加载时反复识字。
+        if poll == 2:
+            confirmed = _santa_prepare_ready(e, ev, n, before, frame)
+        elif poll == 3 and confirmed and _santa_prepare_ready(e, ev, n, before, frame) and not _ended(ev):
+            e.tap(2245, 1243, f"复核圣诞关卡{n}后再点战斗准备")
+            e.sleep(2)
+            continue
+        e.sleep(1)
+    raise StepFailed(f"组队页未确认圣诞关卡{n}和消耗 {cost}，未开始战斗")
+
+
 def _santa_result(e: Engine, n: int, frame) -> tuple[int, int] | None:
     leave = e.see("santa_exit", frame)
     if not leave or leave.brightness < .8:
@@ -3350,9 +3404,11 @@ def _wait_santa_result(e: Engine, ev: dict, n: int, limit: float = 240) -> None:
     raise StepFailed(f"关卡{n}未确认胜利结算，停止连续挑战")
 
 
-def _wait_santa_list(e: Engine, ev: dict) -> None:
+def _wait_santa_list(e: Engine, ev: dict, n: int) -> None:
     """通关退出后可能还有剧情。只在这一场的返回途中快进，禁止在未知页面补点。"""
     skips = 0
+    retries = 0
+    previous = None
     remaining = 15
     while remaining:
         frame = e.settled_frame()
@@ -3363,6 +3419,16 @@ def _wait_santa_list(e: Engine, ev: dict) -> None:
             remaining = 15  # 快进后重新给活动列表留足加载时间
             e.sleep(2)
             continue
+        # 断线重连后第一下退出可能无响应。两帧都认到原关通关和同一红箭头才补点。
+        if not skips and retries < 2:
+            leave = _santa_result(e, n, frame)
+            if leave and previous and all(abs(a - b) <= 10 for a, b in zip(leave, previous)):
+                e.tap(*leave, "复核原关结算后再点退出")
+                retries += 1
+                previous = None
+                e.sleep(2)
+                continue
+            previous = leave
         if (ev["name"] in e.ocr_text(ARRIVE_NAME_ROI, frame)
                 and "降临" in e.ocr_text((40, 40, 260, 140), frame)):
             return
@@ -3390,19 +3456,12 @@ def _santa_stage(e: Engine, ev: dict, n: int, key: str, times: int):
                 return done + more, first, last, ok, price
             if now < cost:
                 break
-        e.tap(2245, 1243, f"圣诞关卡{n} 战斗准备")
-        e.sleep(2)
-        for _ in range(12):
-            if _santa_team(e, ev, n, e.settled_frame()):
-                break
-            e.sleep(1)
-        else:
-            raise StepFailed(f"组队页未确认圣诞关卡{n}和消耗 {cost}，未开始战斗")
+        _prepare_santa_team(e, ev, n, now)
         e.tap(2400, 1410, f"关卡{n} 战斗开始")
         e.log(f"等待关卡{n}战斗结束（本关已打 {done} 次）")
         _wait_santa_result(e, ev, n)
         e.sleep(2)
-        _wait_santa_list(e, ev)
+        _wait_santa_list(e, ev, n)
         if not _goto_stage(e, n, ev):
             raise StepFailed("已结算，未回到原关卡，不再出战")
         now, used = _stamina_after(e, now, cost, 1)
