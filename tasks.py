@@ -2806,6 +2806,9 @@ def arrive_items(e: Engine) -> list[dict]:
     events = {v["id"]: v for v in cat.get("events", [])}
     spec = next((o for o in e.options_spec if o.get("id") == "arrive_plan"), {})
     plan = e.options.get("arrive_plan")
+    # 兼容仅更新游戏包的旧客户端。过期目标按原有降级顺序回到默认活动。
+    if isinstance(plan, list) and plan and all(isinstance(it, dict) and it.get("ev") in cat.get("retired", []) for it in plan):
+        plan = None
     plan = plan if isinstance(plan, list) and plan else spec.get("default") or []
     items = []
     for it in plan:

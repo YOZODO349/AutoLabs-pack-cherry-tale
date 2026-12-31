@@ -140,17 +140,12 @@ options:
     # token：这个活动掉的代币（游戏里点顶栏代币旁的「?」看名字；图标在 tools/draw_icons.py 里照着画一个，放 art/icons/）。
     # stages：每关单次掃蕩的体力，只列能扫荡的关（没三星 / 一次性的不列）；null＝没量过，跑的时候程序自己读。
     catalog:
-      checked: "2026-12-25"     # 圣诞期间活动、神之焰。露蒂特别挑战、纪念关、纪念塔不做。循环活动仍有 12 条：
-                                # 火 / 水 / 风 / 土 / 光 / 暗 各有 (物理)、(魔法)，都到 12-30 09:00（12-11 平板普查，12 条全列）。
-                                # 每条 5 关，单次掃蕩 8/10/12/15/20 体力；物理掉元素皮革、魔法掉元素纤维（合成角色专属头盔），代币各属性一种「x之碑」。
-      # 所有可选活动都列全关卡，默认从最高关降扫；kind: ruins 只标记遗迹。
-      # groups：首页倒计时并成一行的活动（events 里写 group:）。12 条遗迹是周年庆才一下子全开的，平时没这么多（用户 2026-12-11）
-      groups:
-        - {id: ruins, name: 周年遗迹全家桶, art: arrive/ruins_all.jpg}
+      checked: "2026-12-31"
+      # 仅用于忽略缓存、迁移旧目标，不是可选活动。
+      retired: [ruins, fire_phys, fire_magic, water_phys, water_magic, wind_phys, wind_magic, earth_phys, earth_magic, light_phys, light_magic, dark_phys, dark_magic]
       areas:
         - {id: period, card: event, tab: 期间活动, icon: hourglass, name: 期间活动, where: 降临 › 左卡「降临」› 左列沙漏}
         - {id: rerun, card: event, tab: 降临活动, icon: sword, name: 降临活动, where: 降临 › 左卡「降临」› 左列宝剑}
-        - {id: cycle, card: event, tab: 循环活动, icon: cycle, name: 循环活动, where: 降临 › 左卡「降临」› 左列循环箭头}
         - {id: trial, card: event, tab: 角色体验, icon: gamepad, name: 角色体验, where: 降临 › 左卡「降临」› 左列手柄, manual: 一次性，需手动打}
         # pick: false＝面板「换一个」里不列（用户 2026-12-03：记忆档案馆一般不打，只选有时间限制的降临活动）；引擎照旧认得
         - {id: m_event, pick: false, card: memory, tab: 记忆活动关卡, icon: hourglass, name: 记忆活动关卡, where: 降临 › 右卡「记忆档案馆」› 左列沙漏}
@@ -160,42 +155,6 @@ options:
            token: {name: 特制「砰砰」木塞弹, icon: icons/token_cork.png}, drop: 特制「砰砰」木塞弹, note: 优先第 5 关，未三星时逐场战斗}
         - {id: divine_flame, art: arrive/divine_flame.jpg, area: period, name: 神之焰, match: 神之焰, until: "2027-01-13 09:00", stages: [8, 10, 12, 15, 20, 25, 30, 35, 40],
            token: {name: 精装日记本, icon: icons/token_diary.png}, drop: 精装日记本, last_entry: true}
-        - {id: fire_phys, art: arrive/fire_phys.jpg, area: cycle, group: ruins, kind: ruins, name: 火之遗迹(物理), match: [火之遗迹, 物理], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
-           token: {name: 炽炎之碑, icon: icons/token_fire.png},
-           drop: 元素皮革（合成角色专属头盔）、炽炎之碑}
-        - {id: fire_magic, art: arrive/fire_magic.jpg, area: cycle, group: ruins, kind: ruins, name: 火之遗迹(魔法), match: [火之遗迹, 魔法], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
-           token: {name: 炽炎之碑, icon: icons/token_fire.png},
-           drop: 元素纤维（合成角色专属头盔）、炽炎之碑}
-        - {id: water_phys, art: arrive/water_phys.jpg, area: cycle, group: ruins, kind: ruins, name: 水之遗迹(物理), match: [水之遗迹, 物理], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
-           token: {name: 怒水之碑, icon: icons/token_water.png},
-           drop: 元素皮革（合成角色专属头盔）、怒水之碑}
-        - {id: water_magic, art: arrive/water_magic.jpg, area: cycle, group: ruins, kind: ruins, name: 水之遗迹(魔法), match: [水之遗迹, 魔法], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
-           token: {name: 怒水之碑, icon: icons/token_water.png},
-           drop: 元素纤维（合成角色专属头盔）、怒水之碑}
-        - {id: wind_phys, art: arrive/wind_phys.jpg, area: cycle, group: ruins, kind: ruins, name: 风之遗迹(物理), match: [风之遗迹, 物理], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
-           token: {name: 狂风之碑, icon: icons/token_wind.png},
-           drop: 元素皮革（合成角色专属头盔）、狂风之碑}
-        - {id: wind_magic, art: arrive/wind_magic.jpg, area: cycle, group: ruins, kind: ruins, name: 风之遗迹(魔法), match: [风之遗迹, 魔法], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
-           token: {name: 狂风之碑, icon: icons/token_wind.png},
-           drop: 元素纤维（合成角色专属头盔）、狂风之碑}
-        - {id: earth_phys, art: arrive/earth_phys.jpg, area: cycle, group: ruins, kind: ruins, name: 土之遗迹(物理), match: [土之遗迹, 物理], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
-           token: {name: 破山之碑, icon: icons/token_earth.png},
-           drop: 元素皮革（合成角色专属头盔）、破山之碑}
-        - {id: earth_magic, art: arrive/earth_magic.jpg, area: cycle, group: ruins, kind: ruins, name: 土之遗迹(魔法), match: [土之遗迹, 魔法], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
-           token: {name: 破山之碑, icon: icons/token_earth.png},
-           drop: 元素纤维（合成角色专属头盔）、破山之碑}
-        - {id: light_phys, art: arrive/light_phys.jpg, area: cycle, group: ruins, kind: ruins, name: 光之遗迹(物理), match: [光之遗迹, 物理], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
-           token: {name: 光耀之碑, icon: icons/token_light.png},
-           drop: 元素皮革（合成角色专属头盔）、光耀之碑}
-        - {id: light_magic, art: arrive/light_magic.jpg, area: cycle, group: ruins, kind: ruins, name: 光之遗迹(魔法), match: [光之遗迹, 魔法], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
-           token: {name: 光耀之碑, icon: icons/token_light.png},
-           drop: 元素纤维（合成角色专属头盔）、光耀之碑}
-        - {id: dark_phys, art: arrive/dark_phys.jpg, area: cycle, group: ruins, kind: ruins, name: 暗之遗迹(物理), match: [暗之遗迹, 物理], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
-           token: {name: 暗影之碑, icon: icons/token_dark.png},
-           drop: 元素皮革（合成角色专属头盔）、暗影之碑, note: 限暗属性物理系}
-        - {id: dark_magic, art: arrive/dark_magic.jpg, area: cycle, group: ruins, kind: ruins, name: 暗之遗迹(魔法), match: [暗之遗迹, 魔法], until: "2026-12-30 09:00", stages: [8, 10, 12, 15, 20],
-           token: {name: 暗影之碑, icon: icons/token_dark.png},
-           drop: 元素纤维（合成角色专属头盔）、暗影之碑}
         - {id: show, area: m_event, name: 演出惊魂, match: 演出惊魂, stages: [8, null, null, null, 20, 25, null, null, null],
            drop: 档案馆兑换代币（换专属装备、角色碎片）, note: 往期活动}
         - {id: sand, area: m_event, name: 沙尘之风, match: 沙尘之风, stages: [null, null, null, null, null, null, null, null, null],
