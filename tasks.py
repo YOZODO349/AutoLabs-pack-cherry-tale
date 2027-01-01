@@ -2755,6 +2755,8 @@ ARRIVE_LIST_ROI = (60, 240, 720, 200)
 # 记忆档案馆：记忆活动关卡（沙漏）/ 记忆降临关卡（剑）
 ARRIVE_TABS = ["期间活动", "循环活动", "角色体验", "降临活动", "记忆活动关卡", "记忆降临关卡"]
 ARRIVE_NAME_ROI = (1100, 300, 500, 120)
+ARRIVE_DIFFICULTY_ROI = (1560, 268, 290, 151)
+NURSE = "vampire_nurse"
 STAGE_TITLE_ROI = (1300, 290, 1100, 80)
 STAGE_ROI = (1100, 1150, 1460, 160)
 SWEEP_RESULT_ROI = (600, 300, 1400, 1000)
@@ -2853,6 +2855,11 @@ def _open_area(e: Engine, area: dict) -> bool:
 def _event_shown(e: Engine, ev: dict) -> bool:
     """中间面板上的活动名是不是 ev。match 可以写一串字，也可以写几段（都要有）：
     2026-12-09 周年庆循环活动一次开了 12 个（火 / 水 / 风 / 土 / 光 / 暗 × 物理 / 魔法），只写「魔法」会认到别的属性头上。"""
+    if ev.get("id") == NURSE:
+        frame = e.settled_frame()
+        name = _nurse_text(e.ocr_text(ARRIVE_NAME_ROI, frame))
+        return (name == ev["name"] and
+                _nurse_text(e.ocr_text(ARRIVE_DIFFICULTY_ROI, frame)) == f"难度{ev['difficulty']}")
     parts = ev["match"] if isinstance(ev["match"], list) else [ev["match"]]
     text = e.ocr_text(ARRIVE_NAME_ROI)
     return all(p in text for p in parts)
@@ -2938,6 +2945,11 @@ def _pick_event(e: Engine, ev: dict) -> bool:
     上次在哪条找到的先点那条（12 条遗迹的暗之遗迹(魔法)在最后，一条条点要 70 秒，网差时中途常被断线打断）。"""
     if _event_shown(e, ev):
         return True
+    if ev.get("id") == NURSE:
+        # 2027-01-01 的第三行是可扫活动，前两行不进关。换位时仍按标题和难度找。
+        _list_top(e)
+        if _try_entry(e, ev, LIST_YS[2]):
+            return True
     if ev.get("last_entry"):
         # 神之焰在一次性纪念塔之后。先直达末行，列表改版时仍须核对标题。
         _list_down(e)
@@ -3014,7 +3026,7 @@ def _goto_stage(e: Engine, n: int, ev: dict) -> bool:
     list_title = "记忆档案" if ev["area"].startswith("m_") else "降临"
     for attempt in range(3):
         # 末行和详情页单扫按钮重叠，返回失败或活动变了都不能再滑、再点。
-        if attempt and not (has_text(e, header, list_title) and _event_shown(e, ev)):
+        if (attempt or ev.get("id") == NURSE) and not (has_text(e, header, list_title) and _event_shown(e, ev)):
             return False
         if total > 5:
             start, end = (1300, 460) if n > 5 else (460, 1300)
@@ -3028,7 +3040,12 @@ def _goto_stage(e: Engine, n: int, ev: dict) -> bool:
             e.sleep(1)
             if not has_text(e, header, "关卡"):
                 continue
-            number = re.search(r"关卡\s*(\d+)", e.ocr_text(STAGE_TITLE_ROI))
+            title = e.ocr_text(STAGE_TITLE_ROI)
+            if ev.get("id") == NURSE:
+                if _nurse_text(title) == f"{ev['name']}关卡{n}":
+                    return True
+                continue
+            number = re.search(r"关卡\s*(\d+)", title)
             if not number:
                 continue
             actual = int(number.group(1))
@@ -3138,10 +3155,45 @@ def _sweep_one(e: Engine) -> int | None:
     return got[0]
 
 
-def _sweep_stage(e: Engine, n: int, key: str, times: int) -> tuple[int, int | None, int | None, bool, int]:
+def _nurse_text(text: str) -> str:
+    return re.sub(r"\s+", "", text).translate(str.maketrans("護臨難關戰鬥掃蕩備３", "护临难关战斗扫荡备3"))
+
+
+def _nurse_cost(e: Engine, ev: dict, n: int, frame) -> int:
+    """难度 3 是活动标签。每次点击前须确认详情属于同一活动、同一关。"""
+    if _nurse_text(e.ocr_text(STAGE_TITLE_ROI, frame)) != f"{ev['name']}关卡{n}":
+        raise StepFailed("未确认吸血鬼护士再临的关卡标题，停止扫荡")
+    bar = _nurse_text(e.ocr_text(STAGE_ROI, frame))
+    if "扫荡五次" not in bar or "战斗准备" not in bar:
+        raise StepFailed("未找到扫荡区，不进入战斗")
+    if not _single_sweep_green(frame):
+        return 0
+    prices = [int(x) for x in re.findall(r"\d+", bar)]
+    if len(prices) != 2 or prices[1] != ev["stages"][n - 1] or prices[1] * 5 != prices[0]:
+        raise StepFailed("单次和五次体力不符，停止扫荡")
+    return prices[1]
+
+
+def _nurse_sweep(e: Engine, five: bool) -> int:
+    """真机单扫遇两次断线，第一次等待结束后结算才出现。只延长等待，不重发。"""
+    point = STAGE_SWEEP5 if five else STAGE_SWEEP1
+    expect = 5 if five else 1
+    e.tap(*point, f"吸血鬼护士再临扫荡 {expect} 次")
+    got = _sweep_result(e)
+    if got is None:
+        e.log("等待吸血鬼护士再临的扫荡结算，不重复点击", "warn")
+        got = _sweep_result(e)
+    if not got or got[0] != expect or got[1]:
+        raise StepFailed("护士扫荡结果未确认，停止操作")
+    _close_sweep(e)
+    return got[0]
+
+
+def _sweep_stage(e: Engine, n: int, key: str, times: int, *,
+                 nurse: dict | None = None) -> tuple[int, int | None, int | None, bool, int]:
     """在第 n 关的关卡页上扫到体力不够（times>0 时最多扫到今天一共 times 次）。
     返回（扫了几次, 扫前体力, 扫后体力, 这关能不能扫, 单次体力）。"""
-    cost = _stage_cost(e, n)
+    cost = _nurse_cost(e, nurse, n, e.settled_frame()) if nurse else _stage_cost(e, n)
     if not cost:
         return 0, None, None, False, 0
     first = last = None
@@ -3150,12 +3202,24 @@ def _sweep_stage(e: Engine, n: int, key: str, times: int) -> tuple[int, int | No
         now = _stamina(e)
         if now is None:
             raise StepFailed("读不出体力")
+        if nurse and last is not None and now not in (last, last + 1):
+            raise StepFailed("护士关卡体力与上次结算不符，停止操作")
         first = now if first is None else first
         last = now
         left = times - e.counts_today().get(key, 0) if times else None
         if now < cost or (left is not None and left <= 0):
             break
-        got = _sweep_five(e, now, cost, left) if left is None or left >= 5 else _sweep_one(e)
+        if nurse:
+            frame = e.settled_frame()
+            current = _stamina(e, frame)
+            if (_ended(nurse) or _nurse_cost(e, nurse, n, frame) != cost
+                    or current not in (now, now + 1)):
+                raise StepFailed("扫荡前画面或体力已变化，停止操作")
+            now = current
+            # 五连也只点一组，关闭结果后重新核对详情。剩余不足五次时只点单扫。
+            got = _nurse_sweep(e, now >= cost * 5 and (left is None or left >= 5))
+        else:
+            got = _sweep_five(e, now, cost, left) if left is None or left >= 5 else _sweep_one(e)
         if got is None:
             # 樱境 2026-12-11 23:35：扫荡其实扫了（体力 419 → 319），结果窗被断线窗顶掉，旧代码当「这关扫不了」往第 4 关降，又被断线踢出去。
             # 没看到结果窗时先按体力看扫没扫；没扫、还在关卡页就再点一次。
@@ -3176,10 +3240,14 @@ def _sweep_stage(e: Engine, n: int, key: str, times: int) -> tuple[int, int | No
                 continue
             return swept, first, last, False, cost
         last, real = _stamina_after(e, now, cost, got)
+        if nurse and real != got:
+            raise StepFailed("护士扫荡次数和体力变化不一致，停止操作")
         if real != got:
             e.log(f"结果窗算的是扫了 {got} 次，按体力 {now} → {last} 实际是 {real} 次")
         swept += real
         e.add_count(key, real)
+        if nurse and (last < cost or (left is not None and real >= left)):
+            break
     return swept, first, last, True, cost
 
 
@@ -3281,33 +3349,41 @@ def _ended(ev: dict, now: float | None = None) -> bool:
 
 # 樱境 2026-12-25：明月前的圣诞老人。仅玩家明确选择这一期才进实战。
 SANTA = "moon_santa"
-SANTA_LIST_HOLD = (1210, 1084)
+SECOND_DROP = (1210, 1084)
 SANTA_TEAM_STAGE = (70, 865, 700, 100)
 SANTA_RESULT = [(100, 285, 360, 110), (1370, 375, 440, 115), (1360, 660, 420, 120)]
 
 
-def _cork_count(e: Engine, frame) -> str:
+def _held_count(e: Engine, frame, token: str) -> str:
     # 活动文案滚动时，道具提示上下会相差约 90 像素，须同时核对名称和数量。
     text = e.ocr_text((799, 551, 730, 507), frame).replace(" ", "").replace(",", "")
-    if "木塞弹" not in text:
+    if token not in text:
         return ""
     count = re.search(r"拥有数量[：:]?(\d+)", text)
     return count[1] if count else ""
 
 
-def _santa_count(e: Engine, ev: dict) -> str:
+def _cork_count(e: Engine, frame) -> str:
+    return _held_count(e, frame, "木塞弹")
+
+
+def _candy_count(e: Engine, frame) -> str:
+    return _held_count(e, frame, "金太郎糖")
+
+
+def _read_held_token(e: Engine, ev: dict) -> str:
     """这期顶栏只有体力，离开活动前长按一次掉落物读取拥有数量。"""
     if not _wait_event(e, ev, 8):
-        raise StepFailed("未确认圣诞活动，取消长按")
-    x, y = SANTA_LIST_HOLD
-    e.guard_tap(x, y, "查看木塞弹", e.settled_frame())
+        raise StepFailed(f"未确认{ev['name']}，取消长按")
+    x, y = SECOND_DROP
+    e.guard_tap(x, y, "查看" + ev["token"]["name"], e.settled_frame())
     with ThreadPoolExecutor(max_workers=1) as pool:
         press = pool.submit(e.dev.swipe, x, y, x, y, 3100)
         e.sleep(1.65)
         frame = e.frame()
         press.result()
     e.sleep(.5)
-    return _cork_count(e, frame)
+    return _candy_count(e, frame) if ev["id"] == NURSE else _cork_count(e, frame)
 
 
 def _santa_title(text: str, ev: dict, n: int) -> bool:
@@ -3482,11 +3558,13 @@ def arrive_fallback(e: Engine, items: list[dict]) -> list[dict]:
     cat = arrive_catalog(e)
     areas = {a["id"]: a for a in cat.get("areas", [])}
     used = {it["ev"]["id"] for it in items}
+    if NURSE in used:
+        return []  # 只消费在明确选中的活动内，不改扫其他活动。
     tiers: list[list[dict]] = [[], [], []]
     for ev in cat.get("events", []):
         area = areas.get(ev.get("area"))
         stages = ev.get("stages") or []
-        if not area or area.get("manual") or not stages or ev["id"] in used or ev["id"] == SANTA or _ended(ev):
+        if not area or area.get("manual") or not stages or ev["id"] in used or ev["id"] in (SANTA, NURSE) or _ended(ev):
             continue
         tier = 2 if area.get("pick") is False else 0 if ev.get("until") else 1
         tiers[tier].append({"ev": ev, "area": area, "stage": len(stages), "times": 0, "down": True})
@@ -3539,11 +3617,16 @@ def _arrive_one(e: Engine, it: dict, r: dict, first: dict, quiet: bool = False) 
             if r["last"] is not None and r["last"] < costs[n - 1]:
                 continue
             key = f"arrive:{ev['id']}:{n}"
+        elif ev["id"] == NURSE:
+            if r["last"] is not None and r["last"] < costs[n - 1]:
+                continue
+            key = f"arrive:{NURSE}:{n}"
         elif it["down"] and n > 1 and e.done_today(grey):
             continue                                  # 今天已经试过这关扫不了（没打过）：不再进去等 30 秒，直接看下一关
         if not _goto_stage(e, n, ev):
             # 只有确认仍在同一活动列表时才继续。关号不符或画面未知时不能盲点。
-            if it["down"] and not special and has_text(e, (40, 40, 260, 140), "降临") and _event_shown(e, ev):
+            if (it["down"] and not special and ev["id"] != NURSE
+                    and has_text(e, (40, 40, 260, 140), "降临") and _event_shown(e, ev)):
                 r["skipped"].append(f"{ev['name']} 关卡{n}（无法进入）")
                 continue
             raise StepFailed(f"进不去「{ev['name']}」第 {n} 关的关卡页")
@@ -3551,6 +3634,8 @@ def _arrive_one(e: Engine, it: dict, r: dict, first: dict, quiet: bool = False) 
             swept, first_now, now, ok, cost = _santa_stage(e, ev, n, key, times)
             if not ok:
                 raise StepFailed("圣诞关卡扫荡未确认，停止操作")
+        elif ev["id"] == NURSE:
+            swept, first_now, now, ok, cost = _sweep_stage(e, n, key, times, nurse=ev)
         else:
             swept, first_now, now, ok, cost = _sweep_stage(e, n, key, times)
         r["start"] = first_now if r["start"] is None else r["start"]
@@ -3566,6 +3651,8 @@ def _arrive_one(e: Engine, it: dict, r: dict, first: dict, quiet: bool = False) 
         e.sleep(2.5)
         if times and e.counts_today().get(key, 0) >= times:
             break
+        if ev["id"] == NURSE and not _wait_event(e, ev, 12):
+            raise StepFailed("未回到吸血鬼护士再临难度 3，停止切关")
         if special and not _wait_event(e, ev, 12):
             raise StepFailed("未回到圣诞活动列表，停止切关")
         if r["last"] is not None and low and r["last"] < low:
@@ -3607,6 +3694,8 @@ def arrive(e: Engine) -> None:
         msg = f"{'、'.join(r['done']) or '没扫'}，体力 {r['start']} → {r['last']}"
         if r["skipped"]:
             msg += f"；跳过：{'、'.join(r['skipped'])}"
+        if not r["found"] and chosen["id"] == NURSE:
+            raise StepFailed("未找到吸血鬼护士再临难度 3，未改扫其他活动，请检查降临目标")
         if not r["found"]:
             raise StepFailed(f"清单里的关卡和目录里别的活动本期都没有：{'、'.join(r['skipped'])}。去面板换关卡")
         e.note(msg)
@@ -3992,8 +4081,8 @@ def _event_balance(e: Engine, ev: dict) -> None:
         return
 
     def count():
-        if ev["id"] == SANTA:
-            return _santa_count(e, ev)
+        if ev["id"] in (SANTA, NURSE):
+            return _read_held_token(e, ev)
         if _event_shown(e, ev):
             return e.read_counts(TOKEN, e.settled_frame())["token"]
     _read_balance(e, ev["id"], token["name"], token["icon"], count, until=d["end"])
